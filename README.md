@@ -12,7 +12,7 @@ Every push to `main` builds a Docker image with GitHub Actions and publishes it 
 - Authentication: on, username `cespartero`, password = the token
 
 **2. Create the stack.** Go to **Stacks → Add stack**, name it `mealplanner`, and choose **Repository**:
-- Repository URL: `https://github.com/cespartero/recipemanager`
+- Repository URL: `https://github.com/cespartero/recipeManager`
 - Repository reference: `refs/heads/main`
 - Compose path: `docker-compose.yml`
 - Authentication: on, username `cespartero`, personal access token = the same token
@@ -31,7 +31,7 @@ Don't use the polling option: it can redeploy before GitHub has finished buildin
 ### Without Portainer
 
 ```bash
-git clone https://github.com/cespartero/recipemanager.git && cd recipemanager
+git clone https://github.com/cespartero/recipeManager.git && cd recipemanager
 cp .env.example .env                 # add your ANTHROPIC_API_KEY
 echo <token> | docker login ghcr.io -u cespartero --password-stdin
 docker compose pull && docker compose up -d
