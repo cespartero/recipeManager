@@ -92,7 +92,7 @@ The app is an [MCP](https://modelcontextprotocol.io) server, so AI tools such as
 
 To get a token: your name (top right) → **AI access (MCP)** → **New token**. The token is shown once; make one per tool so you can revoke them separately. A token acts as you: the AI sees and changes your family's plan, shopping list and preferences, plus the shared recipe library. It can't manage users or see other families. Disabling or deleting a user, or revoking the token, cuts it off immediately.
 
-Tools: `get_today`, `get_meal_plan`, `set_day_note`, `add_meal`, `update_meal`, `move_meal`, `swap_meals`, `remove_meal`, `search_recipes`, `get_recipe`, `import_recipe`, `find_recipes_online`, `suggest_meals`, `get_shopping_list`, `add_to_shopping_list`, `add_recipe_to_shopping_list`, `add_plan_to_shopping_list`, `check_shopping_item`, `remove_shopping_item`, `clear_checked_items`, `get_preferences`, `update_preferences`, `get_meal_history`.
+Tools: `get_today`, `get_meal_plan`, `set_day_note`, `add_meal`, `update_meal`, `move_meal`, `swap_meals`, `remove_meal`, `search_recipes`, `get_recipe`, `create_recipe`, `import_recipe`, `find_recipes_online`, `suggest_meals`, `get_shopping_list`, `add_to_shopping_list`, `add_recipe_to_shopping_list`, `add_plan_to_shopping_list`, `check_shopping_item`, `remove_shopping_item`, `clear_checked_items`, `get_preferences`, `update_preferences`, `get_meal_history`.
 
 `suggest_meals`, `find_recipes_online` and AI imports use your Anthropic key, so they count towards your Anthropic usage.
 

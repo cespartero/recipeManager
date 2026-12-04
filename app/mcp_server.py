@@ -127,6 +127,35 @@ def t_get_recipe(a):
     return out
 
 
+def t_create_recipe(a):
+    m = _m()
+    ingredients = [x.strip() for x in a.get("ingredients") or [] if x and x.strip()]
+    steps = [x.strip() for x in a.get("instructions") or [] if x and x.strip()]
+    if not (a.get("title") or "").strip():
+        raise HTTPException(400, "Give the recipe a title.")
+    if not ingredients:
+        raise HTTPException(400, "Give at least one ingredient, one per item, quantity first (e.g. '500g beef mince').")
+    if a.get("plan_entry_id"):
+        m._entry(a["plan_entry_id"])  # check before saving anything
+    similar = [{"id": r["id"], "title": r["title"]} for r in m.list_recipes() if m._same_dish(r["title"], a["title"])]
+    body = m.RecipeIn(
+        title=a["title"].strip(), ingredients=ingredients, instructions=steps,
+        servings=a.get("servings"), prep_mins=a.get("prep_mins"), cook_mins=a.get("cook_mins"),
+        tags=a.get("tags") or [], description=a.get("description"), notes=a.get("notes"),
+        source_url=a.get("source_url"), image_url=a.get("image_url"),
+    )
+    r = m.create_recipe(body)
+    if a.get("plan_entry_id"):
+        m._attach_to_plan(r, a["plan_entry_id"])
+    out = {**_slim_recipe(r), "ingredients": r["ingredients"], "instructions": r["instructions"]}
+    if similar:
+        out["similar_in_library"] = similar
+        out["note"] = "The library already had a recipe with a similar name; tell the user in case it's a duplicate."
+    if a.get("plan_entry_id"):
+        out["planned_for_entry"] = a["plan_entry_id"]
+    return out
+
+
 def t_import_recipe(a):
     m = _m()
     r = m.import_recipe(m.ImportIn(url=a["url"], plan_entry_id=a.get("plan_entry_id")))
@@ -231,6 +260,20 @@ TOOLS = {
                              "limit": {"type": "integer", "minimum": 1, "maximum": 100}}), t_search_recipes, True),
     "get_recipe": ("A library recipe in full: ingredients, method, times, the family's notes and rating.",
                    _obj({"recipe_id": {"type": "integer"}}, ["recipe_id"]), t_get_recipe, True),
+    "create_recipe": ("Write a new recipe into the shared recipe library (owned by the user's family). Use for the family's own recipes or one the user "
+                      "dictates. Ingredients one per item with quantity and metric unit first (e.g. '500g beef mince', '2 tbsp soy sauce') so they "
+                      "scale and merge on the shopping list; instructions one step per item. Pass plan_entry_id to use it for a planned meal.",
+                      _obj({"title": {"type": "string"},
+                            "ingredients": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                            "instructions": {"type": "array", "items": {"type": "string"}, "description": "One step per item"},
+                            "servings": {"type": "integer", "minimum": 1}, "prep_mins": {"type": "integer", "minimum": 0},
+                            "cook_mins": {"type": "integer", "minimum": 0},
+                            "tags": {"type": "array", "items": {"type": "string"}, "description": "Short lowercase tags, e.g. 'italian', 'quick', 'vegetarian'"},
+                            "description": {"type": "string", "description": "One or two sentences"},
+                            "notes": {"type": "string", "description": "The family's private notes on it"},
+                            "source_url": {"type": "string"}, "image_url": {"type": "string"},
+                            "plan_entry_id": {"type": "integer", "description": "Also use it for this planned meal"}},
+                           ["title", "ingredients"]), t_create_recipe, False),
     "import_recipe": ("Add a recipe to the library from a web page or a video link (YouTube, TikTok, Instagram…). Optionally attach it to a planned meal.",
                       _obj({"url": {"type": "string"}, "plan_entry_id": {"type": "integer", "description": "Also use it for this planned meal"}}, ["url"]),
                       t_import_recipe, False),
