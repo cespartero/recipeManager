@@ -2,6 +2,12 @@
 
 A self-hosted meal planner for several families. Plan the week and move meals around, import recipes from websites and videos, build a shopping list in one tap, and get AI meal suggestions from Claude based on your history and preferences.
 
+## User guide
+
+Everyday users have a guide inside the app: **your name → How to use Meal Planner**, or the link on the sign-in screen. It has pictures and a search box, and new users are offered it after their first sign-in. The source is [`app/static/guide.md`](app/static/guide.md), and its pictures are in `app/static/guide/`.
+
+The pictures are real screenshots taken from a made-up household. After changing how the app looks, retake them with `python3 tools/guide_screenshots.py` (needs Playwright). The script runs the app on a throwaway database, with a stand-in AI, and never touches real data.
+
 ## Families, users and sign-in
 
 - **Families** each have their own meal plan, shopping list, preferences, ratings, favourites and recipe notes.
@@ -143,5 +149,6 @@ DB_PATH=./data/dev.db uvicorn app.main:app --reload
 - `app/video.py`: recipe import from video links (yt-dlp, captions or faster-whisper, ffmpeg frames, Claude)
 - `app/ai.py`: Claude calls (structured output through tool use)
 - `app/static/`: the front end (plain HTML/CSS/JS, no build step)
+- `tools/guide_screenshots.py`: retakes the user guide's pictures
 - `prototype/`: the front end with sample data, used for design reviews. Run `python3 prototype/build.py` to build `prototype/index.html`.
 - `.github/workflows/docker.yml`: builds and publishes the Docker image

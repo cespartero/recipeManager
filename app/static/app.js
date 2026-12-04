@@ -191,6 +191,7 @@ async function route() {
   closeSheet();
   cancelSwap();
   clearInterval(S.poll);
+  if (page === "help") { try { await renderHelp(); } catch (e) { fail(e); } window.scrollTo(0, 0); return; }
   if (!S.user) return;
   try {
     if (page === "admin") { await renderAdmin(); window.scrollTo(0, 0); return; }
@@ -327,7 +328,8 @@ function weekHtml(start, entries, allMeals, t, notes = {}) {
     ${days.map((d) => {
       const dt = parse(d);
       return `<div class="day card ${d === t ? "today" : ""} ${d < t ? "past" : ""}" data-day="${d}">
-        <div class="dayhead"><span class="dn"><span class="long">${DOW_LONG[dt.getDay()]}</span><span class="short">${DOW[dt.getDay()]}</span></span><span class="dd">${dt.getDate()} ${MON[dt.getMonth()]}</span>${d === t ? `<span class="todaypill">Today</span>` : ""}
+        <div class="dayhead"><span class="dn"><span class="long">${DOW_LONG[dt.getDay()]}</span><span class="short">${DOW[dt.getDay()]}</span></span><span class="dd">${dt.getDate()}<span class="mon"> ${MON[dt.getMonth()]}</span></span>${d === t ? `<span class="todaypill">Today</span>` : ""}
+          ${notes[d] ? "" : `<button class="notebtn" data-note="${d}" title="Add a note for this day">${ic("edit")}<span>Note</span></button>`}
           <button class="btn ghost icon small" data-daymenu="${d}" aria-label="Day options">${ic("dots")}</button></div>
         ${notes[d] ? `<button class="daynote" data-note="${d}" title="Edit note">${ic("edit")}<span>${esc(notes[d])}</span></button>` : ""}<div class="daybody">
         ${allMeals.map((m) => `
@@ -502,8 +504,9 @@ function startSwap(e) {
   $(`.entry[data-id="${e.id}"]`)?.classList.add("swap-src");
 }
 function cancelSwap() {
+  const swapping = !!S.swapFrom;
   S.swapFrom = null;
-  $("#banner").hidden = true;
+  if (swapping) $("#banner").hidden = true;  // the banner may be showing something else, like the guide prompt
   $$(".swap-src").forEach((x) => x.classList.remove("swap-src"));
 }
 async function finishSwap(target) {
@@ -1239,7 +1242,7 @@ async function renderSettings() {
   const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   view.innerHTML = `
   <div class="settings">
-    <h1 style="margin-bottom:4px">Family settings</h1><p class="muted" style="margin:0 0 16px">${esc(S.user.family_name)} · shared by everyone in your family</p>
+    <div class="row" style="margin-bottom:4px"><h1>Family settings</h1><div class="spacer"></div><a class="btn small ghost" href="#/help">${ic("book")} User guide</a></div><p class="muted" style="margin:0 0 16px">${esc(S.user.family_name)} · shared by everyone in your family</p>
     <form id="pf">
       <section class="card">
         <h2>Household</h2>
@@ -1327,6 +1330,7 @@ function showLogin(message) {
       <label class="field"><span>Code</span>${codeInput()}</label>
       <button class="btn primary wide" type="submit">Sign in</button>
       <p class="small muted" style="margin-top:14px">New phone or lost your code? Ask the app admin to reset your authenticator.</p>
+      <p class="small" style="margin:6px 0 0"><a href="#/help">How Meal Planner works</a></p>
     </form></div>`;
   const form = $("#loginForm");
   (lastUsername() ? $("#code") : $("#username")).focus();
@@ -1467,6 +1471,7 @@ $("#userBtn").addEventListener("click", () => {
       ${u.is_admin ? `<a class="btn" href="#/admin">${ic("users")} Families &amp; users</a>` : ""}
       ${u.family_id ? `<a class="btn" href="#/settings">${ic("sliders")} Family settings</a>
       <a class="btn" href="#/ai-access">${ic("link")} AI access (MCP)</a>` : ""}
+      <a class="btn" href="#/help">${ic("book")} How to use Meal Planner</a>
       <button class="btn danger" id="signOut">${ic("undo")} Sign out</button>
     </div>`, (root) => {
     $$("a", root).forEach((a) => a.addEventListener("click", closeSheet));
@@ -1701,6 +1706,113 @@ function showNewToken(t) {
   $("#sheetWrap").addEventListener("click", function done(e) { if (e.target.closest("[data-close]")) { $("#sheetWrap").removeEventListener("click", done); renderAiAccess(); } });
 }
 
+/* ================================================================ user guide */
+function mdInline(s) {
+  return esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+const slug = (t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+/* a small Markdown reader for the guide: headings, paragraphs, lists, tips and tables */
+function mdToHtml(md) {
+  const lines = md.replace(/\r/g, "").split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l.trim()) { i++; continue; }
+    let m;
+    if ((m = l.match(/^(#{1,3}) (.*)/))) { const n = m[1].length; out.push(`<h${n} id="g-${slug(m[2])}">${mdInline(m[2])}</h${n}>`); i++; continue; }
+    if ((m = l.match(/^!\[([^\]]*)\]\(([\w./-]+)\)\s*$/))) {
+      out.push(`<figure><img src="/static/${esc(m[2])}" alt="${esc(m[1])}" loading="lazy"><figcaption>${mdInline(m[1])}</figcaption></figure>`); i++; continue;
+    }
+    if (l.startsWith("> ")) { const buf = []; while (i < lines.length && lines[i].startsWith("> ")) buf.push(lines[i++].slice(2)); out.push(`<div class="tip">${ic("sparkle")}<p>${mdInline(buf.join(" "))}</p></div>`); continue; }
+    if (l.startsWith("|")) {
+      const rows = []; while (i < lines.length && lines[i].startsWith("|")) rows.push(lines[i++]);
+      const cells = (r) => r.replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const head = cells(rows[0]), body = rows.slice(2).map(cells);
+      out.push(`<div class="gtable"><table><thead><tr>${head.map((h) => `<th>${mdInline(h)}</th>`).join("")}</tr></thead><tbody>${body.map((r) => `<tr>${r.map((c) => `<td>${mdInline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+      continue;
+    }
+    if (/^- /.test(l)) { const buf = []; while (i < lines.length && /^- /.test(lines[i])) buf.push(lines[i++].slice(2)); out.push(`<ul>${buf.map((x) => `<li>${mdInline(x)}</li>`).join("")}</ul>`); continue; }
+    if (/^\d+\. /.test(l)) { const buf = []; while (i < lines.length && /^\d+\. /.test(lines[i])) buf.push(lines[i++].replace(/^\d+\. /, "")); out.push(`<ol>${buf.map((x) => `<li>${mdInline(x)}</li>`).join("")}</ol>`); continue; }
+    const buf = []; while (i < lines.length && lines[i].trim() && !/^(#|> |\||- |\d+\. |!\[)/.test(lines[i])) buf.push(lines[i++]);
+    out.push(`<p>${mdInline(buf.join(" "))}</p>`);
+  }
+  return out.join("\n");
+}
+async function renderHelp() {
+  let md;
+  try { const r = await fetch(`/static/guide.md?v=${S.status?.version || ""}`); if (!r.ok) throw new Error(); md = await r.text(); }
+  catch { view.innerHTML = `<div class="empty">Couldn't load the guide. Try again in a moment.</div>`; return; }
+  // one block per "##" section (and per "###" inside it), so search can show just the parts that match
+  const parts = md.split(/^(?=## )/m);
+  const intro = parts.shift();
+  const sections = parts.map((p) => {
+    const title = p.match(/^## (.*)/)[1];
+    const subs = p.split(/^(?=### )/m);
+    const head = subs.shift();
+    return `<section class="gsec" data-sec="${esc(title)}">${mdToHtml(head)}${subs.map((s) => `<div class="gsub">${mdToHtml(s)}</div>`).join("")}</section>`;
+  }).join("");
+  const toc = parts.map((p) => p.match(/^## (.*)/)[1]);
+  view.innerHTML = `
+    <div class="guide">
+      ${S.user ? "" : `<div class="row" style="margin-bottom:10px"><a class="btn ghost small" href="/">${ic("left")} Back to sign in</a></div>`}
+      <div class="gsearch card"><input type="search" id="gq" placeholder="Search the guide, e.g. shopping list, invite, notes…" aria-label="Search the guide"><span id="gcount" class="small muted"></span></div>
+      <nav class="card gtoc" aria-label="Contents" id="gtoc"><b>Contents</b><ol>${toc.map((t) => `<li><a href="#" data-goto="g-${slug(t)}">${esc(t)}</a></li>`).join("")}</ol></nav>
+      <article class="card gbody"><div id="gintro">${mdToHtml(intro)}</div>${sections}<p id="gnone" class="muted" hidden>Nothing in the guide matches that. Try another word, like "recipe", "list" or "code".</p></article>
+    </div>`;
+  const marks = () => $$(".gbody mark").forEach((m) => m.replaceWith(document.createTextNode(m.textContent)));
+  const highlight = (root, words) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = []; while (walker.nextNode()) nodes.push(walker.currentNode);
+    const re = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+    nodes.forEach((n) => {
+      if (!re.test(n.nodeValue) || n.parentNode.closest("mark")) return;
+      re.lastIndex = 0;
+      const span = document.createElement("span");
+      span.innerHTML = esc(n.nodeValue).replace(re, "<mark>$1</mark>");
+      n.replaceWith(...span.childNodes);
+    });
+  };
+  const search = () => {
+    marks();
+    $(".gbody").normalize();
+    const q = $("#gq").value.trim().toLowerCase();
+    const words = q.split(/\s+/).filter((w) => w.length > 1);
+    $("#gtoc").hidden = !!words.length; $("#gintro").hidden = !!words.length;
+    let shown = 0;
+    $$(".gsec").forEach((sec) => {
+      if (!words.length) { sec.hidden = false; $$(".gsub", sec).forEach((x) => (x.hidden = false)); return; }
+      const hit = (el) => words.every((w) => el.textContent.toLowerCase().includes(w));
+      const subs = $$(".gsub", sec);
+      const subHits = subs.filter(hit);
+      const headHit = words.every((w) => [...sec.childNodes].filter((n) => !n.classList?.contains("gsub")).map((n) => n.textContent).join(" ").toLowerCase().includes(w));
+      sec.hidden = !(headHit || subHits.length);
+      subs.forEach((x) => (x.hidden = !(hit(x) || (headHit && !subHits.length))));
+      if (!sec.hidden) { shown++; highlight(sec, words); }
+    });
+    $("#gnone").hidden = !words.length || shown > 0;
+    $("#gcount").textContent = words.length ? `${shown} section${shown === 1 ? "" : "s"}` : "";
+  };
+  $("#gq").addEventListener("input", search);
+  $$("[data-goto]").forEach((x) => x.addEventListener("click", (e) => { e.preventDefault(); document.getElementById(x.dataset.goto)?.scrollIntoView({ behavior: "smooth", block: "start" }); }));
+  try { localStorage.setItem("guideSeen", "1"); } catch { /* private mode */ }
+}
+function maybeOfferGuide() {
+  let seen = false;
+  try { seen = !!localStorage.getItem("guideSeen"); } catch { /* private mode */ }
+  if (seen || location.hash.startsWith("#/help")) return;
+  const b = $("#banner");
+  b.innerHTML = `<span>New here? The 5-minute guide shows the best way to use Meal Planner.</span><button id="gOpen">Read it</button><button id="gNo" aria-label="Dismiss">${ic("x")}</button>`;
+  b.hidden = false;
+  const done = () => { b.hidden = true; try { localStorage.setItem("guideSeen", "1"); } catch { /* private mode */ } };
+  $("#gOpen").onclick = () => { done(); location.hash = "#/help"; };
+  $("#gNo").onclick = done;
+}
+
 /* ================================================================ boot */
 async function loadMe() {
   S.user = (await GET("/auth/me")).user;
@@ -1721,6 +1833,7 @@ async function startApp(hash) {
   const pending = (() => { try { const v = sessionStorage.getItem("pendingShare"); sessionStorage.removeItem("pendingShare"); return v; } catch { return null; } })();
   if (hash) history.replaceState(null, "", hash);
   await route();
+  maybeOfferGuide();
   if (pending && S.user.family_id) { location.hash = "#/recipes"; await importUrl(pending); }
 }
 async function boot() {
@@ -1734,6 +1847,7 @@ async function boot() {
     if (found) { try { sessionStorage.setItem("pendingShare", found[0]); } catch { /* private mode */ } }
     else toast("No link found in what was shared");
   }
+  if (location.hash.startsWith("#/help")) { signedOutShell(true); await renderHelp(); return; }
   const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)/);
   if (inviteMatch) return showInvite(inviteMatch[1]);
   if (S.status.needs_setup) return showSetup();
