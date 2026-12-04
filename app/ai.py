@@ -25,24 +25,54 @@ def client() -> anthropic.Anthropic:
     return _client
 
 
-def call_tool(system: str, prompt: str, tool_name: str, description: str, schema: dict, max_tokens=8000) -> dict:
+def _structured(system: str, content, tool_name: str, description: str, schema: dict, max_tokens: int) -> dict:
+    """Ask Claude to answer by calling one tool, and return the tool's input.
+
+    Newer models don't accept a forced tool_choice, so the tool is offered with tool_choice "auto" and the
+    instructions say to use it. If Claude answers in plain text instead, it's asked once more, then any JSON
+    in its reply is used as a last resort."""
+    tool = {"name": tool_name, "description": description, "input_schema": schema}
+    system = f"{system}\n\nAlways answer by calling the {tool_name} tool exactly once. Don't reply in plain text."
+    messages = [{"role": "user", "content": content}]
+    for attempt in range(2):
+        try:
+            resp = client().messages.create(
+                model=MODEL, max_tokens=max_tokens, system=system, tools=[tool],
+                tool_choice={"type": "auto"}, messages=messages,
+            )
+        except anthropic.APIStatusError as e:
+            raise AIError(f"Claude API error {e.status_code}: {getattr(e, 'message', str(e))}") from e
+        except anthropic.APIError as e:
+            raise AIError(f"Claude API error: {e}") from e
+        for block in resp.content:
+            if block.type == "tool_use" and block.name == tool_name:
+                return block.input
+        text = "".join(getattr(b, "text", "") for b in resp.content)
+        if attempt == 0:
+            messages = messages + [
+                {"role": "assistant", "content": [b.model_dump(exclude_none=True) for b in resp.content if b.type in ("text", "thinking", "redacted_thinking")] or "(no answer)"},
+                {"role": "user", "content": f"Please give that answer by calling the {tool_name} tool."},
+            ]
+            continue
+        found = _json_in(text)
+        if found is not None:
+            return found
+    raise AIError("Claude didn't return a structured answer. Try again.")
+
+
+def _json_in(text: str):
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end <= start:
+        return None
     try:
-        resp = client().messages.create(
-            model=MODEL,
-            max_tokens=max_tokens,
-            system=system,
-            tools=[{"name": tool_name, "description": description, "input_schema": schema}],
-            tool_choice={"type": "tool", "name": tool_name},
-            messages=[{"role": "user", "content": prompt}],
-        )
-    except anthropic.APIStatusError as e:
-        raise AIError(f"Claude API error {e.status_code}: {getattr(e, 'message', str(e))}") from e
-    except anthropic.APIError as e:
-        raise AIError(f"Claude API error: {e}") from e
-    for block in resp.content:
-        if block.type == "tool_use":
-            return block.input
-    raise AIError("Claude did not return a structured answer.")
+        return json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+
+
+def call_tool(system: str, prompt: str, tool_name: str, description: str, schema: dict, max_tokens=8000) -> dict:
+    return _structured(system, prompt, tool_name, description, schema, max_tokens)
 
 
 RECIPE_SCHEMA = {
@@ -91,21 +121,7 @@ def extract_recipe_from_video(title: str, description: str, transcript: str, fra
         "or shows it; otherwise list the ingredient without one. Write the method as clear numbered steps. "
         "If there is no recipe, return title 'NO_RECIPE' with empty lists."
     )})
-    try:
-        resp = client().messages.create(
-            model=MODEL, max_tokens=8000, system=RECIPE_SYSTEM,
-            tools=[{"name": "save_recipe", "description": "Save the recipe.", "input_schema": RECIPE_SCHEMA}],
-            tool_choice={"type": "tool", "name": "save_recipe"},
-            messages=[{"role": "user", "content": content}],
-        )
-    except anthropic.APIStatusError as e:
-        raise AIError(f"Claude API error {e.status_code}: {getattr(e, 'message', str(e))}") from e
-    except anthropic.APIError as e:
-        raise AIError(f"Claude API error: {e}") from e
-    for block in resp.content:
-        if block.type == "tool_use":
-            return block.input
-    raise AIError("Claude did not return a structured answer.")
+    return _structured(RECIPE_SYSTEM, content, "save_recipe", "Save the recipe.", RECIPE_SCHEMA, 8000)
 
 
 def generate_recipe(title: str, description: str, prefs: dict) -> dict:
