@@ -4,7 +4,7 @@ import os
 
 import anthropic
 
-MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+MODEL = (os.environ.get("ANTHROPIC_MODEL") or "").strip() or "claude-sonnet-5-5"
 _client = None
 
 
@@ -12,8 +12,12 @@ class AIError(Exception):
     pass
 
 
+def _key() -> str:
+    return (os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+
+
 def configured() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY"))
+    return bool(_key())
 
 
 def client() -> anthropic.Anthropic:
@@ -21,7 +25,7 @@ def client() -> anthropic.Anthropic:
     if not configured():
         raise AIError("AI is not set up: add ANTHROPIC_API_KEY to the container's environment.")
     if _client is None:
-        _client = anthropic.Anthropic(timeout=120, max_retries=2)
+        _client = anthropic.Anthropic(api_key=_key(), timeout=120, max_retries=2)
     return _client
 
 
