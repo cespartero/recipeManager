@@ -216,3 +216,77 @@ def tidy_list(items: list[dict]) -> dict:
         "Every original id must appear in exactly one output item.\n\n" + json.dumps(items),
         "tidy_list", "Return the tidied list.", TIDY_SCHEMA, max_tokens=6000,
     )
+
+
+# ---------------------------------------------------------------- finding real recipes on the web
+
+FIND_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "results": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "The recipe page itself, not a search or category page"},
+                    "title": {"type": "string"},
+                    "site": {"type": "string", "description": "Site name, e.g. RecipeTin Eats"},
+                    "why": {"type": "string", "description": "Under 15 words on why this one suits the family"},
+                },
+                "required": ["url", "title"],
+            },
+        }
+    },
+    "required": ["results"],
+}
+
+
+def find_recipes(query: str, description: str, prefs: dict, count: int = 4) -> list[dict]:
+    """Search the web (Claude's server-side web search) for real, tested recipe pages."""
+    tz = os.environ.get("TZ") or "Australia/Adelaide"
+    tools = [
+        {"type": "web_search_20250305", "name": "web_search", "max_uses": 3,
+         "user_location": {"type": "approximate", "country": "AU", "timezone": tz}},
+        {"name": "report_recipes", "description": "Report the recipe pages you found.", "input_schema": FIND_SCHEMA},
+    ]
+    taste = {k: prefs.get(k) for k in ("dietary", "dislikes", "likes", "max_weeknight_mins") if prefs.get(k)}
+    system = (
+        "You find real, tested recipes on the web for an Australian family. Prefer well-known recipe sites with full "
+        "ingredient lists and method on the page (e.g. RecipeTin Eats, taste.com.au, BBC Good Food, delicious.com.au, "
+        "SBS Food, Serious Eats, Woolworths or Coles recipes, Bon Appetit, NYT Cooking only if free). Avoid roundups, "
+        "listicles, video-only posts, forums and paywalled pages. Every URL must be a single recipe page you saw in the "
+        "search results; never make one up. When done, call report_recipes exactly once."
+    )
+    prompt = (f"Find {count} different recipes for: {query}\n{description or ''}\n"
+              f"Family preferences: {json.dumps(taste)}\nGive a mix of sites where you can.")
+    messages = [{"role": "user", "content": prompt}]
+    seen: dict[str, dict] = {}  # search results by URL, as a fallback
+    nudged = False
+    for _ in range(5):
+        try:
+            resp = client().messages.create(model=MODEL, max_tokens=4000, system=system, tools=tools,
+                                             tool_choice={"type": "auto"}, messages=messages)
+        except anthropic.APIStatusError as e:
+            msg = getattr(e, "message", str(e))
+            if "web search" in str(msg).lower() and "not enabled" in str(msg).lower():
+                raise AIError("Web search is turned off for your Anthropic organisation. Turn it on in the Claude Console (Settings → Privacy), then try again.") from e
+            raise AIError(f"Claude API error {e.status_code}: {msg}") from e
+        except anthropic.APIError as e:
+            raise AIError(f"Claude API error: {e}") from e
+        for block in resp.content:
+            if block.type == "web_search_tool_result" and isinstance(block.content, list):
+                for r in block.content:
+                    if getattr(r, "url", None) and r.url not in seen:
+                        seen[r.url] = {"url": r.url, "title": getattr(r, "title", "") or r.url}
+        for block in resp.content:
+            if block.type == "tool_use" and block.name == "report_recipes":
+                return [r for r in block.input.get("results", []) if str(r.get("url", "")).startswith("http")][:count + 2]
+        content = [b.model_dump(exclude_none=True) for b in resp.content]
+        messages = messages + [{"role": "assistant", "content": content}]
+        if resp.stop_reason == "pause_turn":
+            continue  # the search is still going: send the turn back to let it finish
+        if nudged:
+            break
+        nudged = True
+        messages.append({"role": "user", "content": "Now call report_recipes with the best recipe pages you found."})
+    return list(seen.values())[:count]

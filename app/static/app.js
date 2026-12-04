@@ -563,7 +563,7 @@ function openEntrySheet(e) {
     ${!e.recipe_id && e.notes ? `<div class="ai-note">${ic("sparkle")}<span>${esc(e.notes)}</span></div>` : ""}
     <div class="row" style="margin-bottom:12px">
       ${e.recipe_id ? `<a class="btn primary" href="#/recipe/${e.recipe_id}?servings=${e.servings || hh}">${ic("book")} Open recipe</a>` : ""}
-      ${!e.recipe_id && S.status.ai ? `<button class="btn ai" id="genRecipe">${ic("sparkle")} Write the full recipe</button>` : ""}
+      ${!e.recipe_id && S.status.ai && !NOT_DISHES.test(e.title) ? `<button class="btn ai" id="findRecipe">${ic("sparkle")} Find recipes online</button>` : ""}
       ${e.recipe_id ? `<button class="btn" id="toList">${ic("cart")} Add to list</button>` : ""}
     </div>
     <div class="label">Move to another day</div>
@@ -594,9 +594,7 @@ function openEntrySheet(e) {
         try { const r = await POST("/shopping/from-recipe", { recipe_id: e.recipe_id, servings: e.servings || hh }); shopToast(r); updateBadge(r.items); } catch (x) { fail(x); }
       });
     });
-    $("#genRecipe", root)?.addEventListener("click", (ev) => busy(ev.currentTarget, async () => {
-      try { const r = await POST("/ai/generate-recipe", { title: e.title, description: e.notes, plan_entry_id: e.id }); closeSheet(); toast(`Saved “${r.title}” to your recipes`); await refreshPlan(); } catch (x) { fail(x); }
-    }, "Writing recipe…"));
+    $("#findRecipe", root)?.addEventListener("click", () => openFindSheet({ query: e.title, description: e.notes, entry: e }));
     $("#swapBtn", root).addEventListener("click", () => startSwap(e));
     $("#changeBtn", root).addEventListener("click", () => openAddSheet(e.date, e.meal, e));
     $("#replaceAi", root)?.addEventListener("click", () => openSuggestSheet({ start: e.date, days: 1, meals: [e.meal], options: 3, replace: e }));
@@ -721,11 +719,72 @@ function showSuggestions(root, r, o) {
         else await POST("/plan", { date: s.date, meal: s.meal, ...body });
       }
       closeSheet();
-      toast(`Added ${chosen.length} meal${chosen.length === 1 ? "" : "s"}${chosen.some((s) => !s.recipe_id) ? " — tap a new idea to have the full recipe written" : ""}`, 4000);
+      toast(`Added ${chosen.length} meal${chosen.length === 1 ? "" : "s"}${chosen.some((s) => !s.recipe_id) ? " — tap a new idea to find real recipes for it" : ""}`, 4000);
       await refreshPlan();
     } catch (e) { fail(e); }
   }));
 }
+
+/* ---- real recipes from the web for an idea */
+const NOT_DISHES = /^(leftovers|takeaway|take-away|eating out|eat out|something easy|fend for yourself)$/i;
+function openFindSheet({ query, description = "", entry = null }) {
+  const forDay = entry ? `${DOW[parse(entry.date).getDay()]} ${parse(entry.date).getDate()} ${MON[parse(entry.date).getMonth()]}` : "";
+  openSheet(`
+    <h2>Recipes for ${esc(query)}</h2>
+    <div class="sub">Real recipes from recipe sites. Have a look, then add the one you like${entry ? ` and it goes into ${esc(forDay)}` : " to your library"}.</div>
+    <form class="row" id="findForm" style="margin-bottom:12px"><input type="search" id="findQ" value="${esc(query)}" style="flex:1 1 200px" aria-label="Search for"><button class="btn" type="submit">${ic("sparkle")} Search again</button></form>
+    <div id="findRes"></div>
+    <div class="row" style="margin-top:14px"><span class="small muted">None of these?</span><button class="btn ghost small" id="aiWrite">${ic("edit")} Have AI write one instead</button></div>`,
+  (root) => {
+    const res = $("#findRes", root);
+    const run = async (q) => {
+      res.innerHTML = `<div class="finding"><span class="spinner"></span><span>Searching recipe sites for <b>${esc(q)}</b>… this takes 15–30 seconds.</span></div>`;
+      try {
+        const r = await POST("/ai/find-recipes", { query: q, description, count: 4 });
+        if (!root.isConnected) return;
+        res.innerHTML = r.results.length ? r.results.map((h, i) => findCard(h, i, entry, forDay)).join("")
+          : `<div class="empty small">Couldn't find recipe pages for that. Try different words, or have AI write one.</div>`;
+        $$("[data-pick]", res).forEach((b) => b.addEventListener("click", () => busy(b, async () => {
+          const h = r.results[Number(b.dataset.pick)];
+          try {
+            const saved = await POST("/recipes/import", { url: h.url, plan_entry_id: entry?.id });
+            closeSheet();
+            toast(entry ? `“${saved.title}” is in your library and planned for ${forDay}` : `Added “${saved.title}” to your library`, 4000);
+            if (entry) await refreshPlan(); else location.hash = `#/recipe/${saved.id}`;
+          } catch (x) { fail(x); }
+        }, "Adding…")));
+      } catch (x) { res.innerHTML = ""; fail(x); }
+    };
+    $("#findForm", root).addEventListener("submit", (e) => { e.preventDefault(); const q = $("#findQ", root).value.trim(); if (q) run(q); });
+    $("#aiWrite", root).addEventListener("click", (ev) => busy(ev.currentTarget, async () => {
+      try {
+        const r = await POST("/ai/generate-recipe", { title: $("#findQ", root).value.trim() || query, description, plan_entry_id: entry?.id });
+        closeSheet(); toast(`Saved “${r.title}” to your recipes`);
+        if (entry) await refreshPlan(); else location.hash = `#/recipe/${r.id}`;
+      } catch (x) { fail(x); }
+    }, "Writing…"));
+    run(query);
+  });
+}
+function findCard(h, i, entry, forDay) {
+  const meta = [h.total_mins ? ic("clock") + mins(h.total_mins) : "", h.servings ? ic("users") + "serves " + h.servings : "", h.ingredient_count ? h.ingredient_count + " ingredients" : ""].filter(Boolean).join("<span class='sep'>·</span>");
+  const addLabel = h.library_id ? (entry ? `Use this for ${forDay}` : "Already in your library") : (entry ? `Add and plan for ${forDay}` : "Add to library");
+  return `<div class="found">
+    <span class="thumb big" style="${h.image_url ? `background-image:url('${esc(h.image_url)}')` : thumbStyle(h.title)}">${h.image_url ? "" : initial(h.title)}</span>
+    <div class="fbody">
+      <div class="fsite">${esc(h.site)}</div>
+      <div class="ft">${esc(h.title)}</div>
+      ${meta ? `<div class="fm">${meta}</div>` : ""}
+      ${h.why ? `<div class="fw">${esc(h.why)}</div>` : ""}
+      ${h.ingredients?.length ? `<details><summary>Ingredients</summary><ul>${h.ingredients.map((x) => `<li>${esc(x)}</li>`).join("")}${h.ingredient_count > h.ingredients.length ? `<li class="muted">and ${h.ingredient_count - h.ingredients.length} more</li>` : ""}</ul></details>` : !h.readable ? `<div class="fw muted">This site doesn't share its recipe details, so it'll be read by AI when added.</div>` : ""}
+      <div class="row" style="margin-top:8px">
+        ${h.library_id && !entry ? `<a class="btn small" href="#/recipe/${h.library_id}" data-closesheet>${ic("book")} Open it</a>` : `<button class="btn small primary" data-pick="${i}">${ic("plus")} ${esc(addLabel)}</button>`}
+        <a class="btn small ghost" href="${esc(h.url)}" target="_blank" rel="noopener">${ic("link")} View on site</a>
+      </div>
+    </div>
+  </div>`;
+}
+document.addEventListener("click", (e) => { if (e.target.closest("[data-closesheet]")) closeSheet(); });
 
 /* ================================================================ RECIPES */
 let recipeFilter = { q: "", tag: "" };
@@ -739,8 +798,13 @@ async function renderRecipes() {
       <button class="btn primary" id="importBtn">Import</button>
       ${S.status.ai ? `<button class="btn ghost small" id="pasteBtn">${ic("edit")} or paste recipe text</button>` : ""}
     </div>
+    ${S.status.ai ? `<form class="card importbar findbar" id="webFind">
+      <div class="lbl">${ic("sparkle")} Find new recipes online</div>
+      <input type="search" id="webQ" placeholder="e.g. quick chicken curry, something with pumpkin…">
+      <button class="btn ai" type="submit">Search</button>
+    </form>` : ""}
     <div class="row" style="margin-bottom:12px">
-      <input type="search" id="rq" placeholder="Search by name, tag or ingredient" value="${esc(recipeFilter.q)}" style="flex:1 1 240px">
+      <input type="search" id="rq" placeholder="Search your library by name, tag or ingredient" value="${esc(recipeFilter.q)}" style="flex:1 1 240px">
     </div>
     <div class="chips tagchips" style="margin-bottom:16px">
       <span class="chip ${recipeFilter.tag === "" ? "on" : ""}" data-tag="">All</span>
@@ -767,6 +831,7 @@ async function renderRecipes() {
   $("#importBtn").addEventListener("click", doImport);
   $("#importUrl").addEventListener("keydown", (e) => e.key === "Enter" && doImport());
   $("#pasteBtn")?.addEventListener("click", openPasteSheet);
+  $("#webFind")?.addEventListener("submit", (e) => { e.preventDefault(); const q = $("#webQ").value.trim(); if (q) openFindSheet({ query: q }); });
 }
 const VIDEO_RE = /(^|\.)(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|vimeo\.com|x\.com|twitter\.com|reddit\.com|v\.redd\.it|pinterest\.[a-z.]+|pin\.it|threads\.net)$/i;
 const isVideoUrl = (u) => { try { return VIDEO_RE.test(new URL(u).hostname); } catch { return false; } };

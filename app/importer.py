@@ -36,9 +36,9 @@ def _int(v):
     return int(m.group()) if m else None
 
 
-def fetch(url: str) -> str:
+def fetch(url: str, timeout: float = 25) -> str:
     try:
-        r = httpx.get(url, headers=HEADERS, follow_redirects=True, timeout=25)
+        r = httpx.get(url, headers=HEADERS, follow_redirects=True, timeout=timeout)
         r.raise_for_status()
     except httpx.HTTPError as e:
         raise ImportError_(f"Couldn't open that page ({e}).") from e

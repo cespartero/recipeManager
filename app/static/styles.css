@@ -351,3 +351,21 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .linkbox input { font-size: 14px !important; background: var(--paper); }
 .warnnote { background: var(--tomato-soft); }
 .warnnote .ic { color: var(--tomato); }
+
+/* ---------- found recipes ---------- */
+.findbar { background: var(--butter-soft); }
+.finding { display: flex; gap: 12px; align-items: center; padding: 18px 4px; color: var(--muted); }
+.found { display: flex; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+.found:first-child { border-top: 0; padding-top: 4px; }
+.thumb.big { width: 96px; height: 96px; border-radius: 12px; font-size: 32px; }
+.fbody { flex: 1; min-width: 0; }
+.fsite { font-size: 12.5px; font-weight: 700; color: var(--basil); }
+:root[data-theme=dark] .fsite { color: #8fd3ad; }
+.ft { font-weight: 800; line-height: 1.25; margin: 1px 0 3px; }
+.fm { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; color: var(--muted); font-weight: 600; }
+.fm .ic { width: 14px; height: 14px; margin-right: 2px; }
+.fm .sep { opacity: .5; }
+.fw { font-size: 13.5px; margin-top: 4px; }
+.found details { margin-top: 6px; }
+.found details ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }
+@media (max-width: 760px) { .thumb.big { width: 72px; height: 72px; } }

@@ -246,6 +246,13 @@
     if (path === "/recipes/import") {
       await wait(1200);
       if (b.text) return saveRecipe({ ...genRecipe("Pasted recipe"), tags: ["pasted"] });
+      const found = (db.found || []).find((h) => h.url === b.url);
+      if (found) {
+        await wait(600);
+        const r = saveRecipe({ ...genRecipe(found.title), source_url: found.url, total_mins: found.total_mins, servings: 4, tags: ["found online"], ingredients: [...found.ingredients, "1 bunch coriander", "1 lime"], notes: "Prototype: the real app imports the recipe from the page you chose." });
+        if (b.plan_entry_id) { const e = db.plan.find((p) => p.id === b.plan_entry_id); e.recipe_id = r.id; e.title = r.title; e.notes = null; }
+        return r;
+      }
       const ex = db.recipes.find((r) => r.source_url === b.url);
       if (ex) return { ...stats(ex), duplicate: true };
       const host = new URL(b.url).hostname.replace(/^(www|m)\./, "");
@@ -298,6 +305,17 @@
     }
     if (path === "/history") return db.plan.filter((p) => p.date <= T).sort((a, b) => b.date.localeCompare(a.date)).slice(0, Number(q.get("limit") || 60));
     if (path === "/ai/suggest") { await wait(1400); return suggest(b); }
+    if (path === "/ai/find-recipes") {
+      await wait(2200);
+      const q = b.query.replace(/\b\w/g, (c) => c.toUpperCase());
+      const sites = [["RecipeTin Eats", "recipetineats.com", "Tested family recipe with plenty of reviews"], ["taste.com.au", "taste.com.au", "Simple weeknight version, under 40 minutes"], ["BBC Good Food", "bbcgoodfood.com", "Budget-friendly and easy to double"], ["delicious.com.au", "delicious.com.au", "A little more special, great for the weekend"]];
+      db.found = sites.map(([site, host, why], i) => ({
+        url: `https://www.${host}/recipes/${b.query.toLowerCase().replace(/[^a-z]+/g, "-")}-${i}`, site, why, readable: true, library_id: null,
+        title: [q, `Easy ${q}`, `${q} (one-pan)`, `Slow-cooked ${q}`][i], total_mins: [40, 30, 35, 90][i], servings: 4, ingredient_count: [11, 8, 9, 12][i],
+        ingredients: ["600g chicken thighs", "2 garlic cloves, crushed", "2 tbsp soy sauce", "1 tbsp honey", "1 brown onion, sliced", "2 cups jasmine rice"],
+      }));
+      return { query: b.query, results: db.found };
+    }
     if (path === "/ai/generate-recipe") {
       await wait(1500);
       const r = saveRecipe(genRecipe(b.title, b.description));

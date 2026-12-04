@@ -63,7 +63,7 @@ To build on the host instead of pulling: `docker compose -f docker-compose.yml -
 Set `ANTHROPIC_API_KEY` in `.env` and restart (`docker compose up -d`). Without a key the AI buttons are hidden and everything else still works.
 
 - **Suggest meals** fills the empty slots for a week, a day or a single meal. It uses your preferences, your ratings and the last ~80 meals. Choose "My recipes only", "New ideas" or a mix.
-- **Write the full recipe** turns a new-idea suggestion into a saved recipe.
+- **Find recipes online** searches recipe sites for a new-idea suggestion (or anything you type on the Recipes page) using Claude's web search. You see a few real recipes with photo, time and ingredients, then add the one you like to the library, straight into that day's plan if you came from the plan. If none suit, AI can write one instead. Web search costs about US$0.01 per search on top of normal usage, a few cents per idea; it's on by default for Anthropic API organisations (Console → Settings → Privacy if it's been turned off).
 - **AI import** handles pages with no standard recipe data, recipe text you paste in, and video links (below).
 - **Tidy up** merges duplicates on the shopping list and sorts it into supermarket sections.
 

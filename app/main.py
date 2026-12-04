@@ -335,6 +335,13 @@ class ImportIn(BaseModel):
     url: Optional[str] = None
     text: Optional[str] = None
     save: bool = True
+    plan_entry_id: Optional[int] = None  # also use the imported recipe for this planned meal
+
+
+def _attach_to_plan(r: dict, entry_id: int | None):
+    if entry_id:
+        db.execute("UPDATE plan_entries SET recipe_id = ?, title = ?, notes = NULL WHERE id = ? AND family_id = ?",
+                   (r["id"], r["title"], entry_id, family_id()))
 
 
 @api.post("/recipes/import")
@@ -345,6 +352,7 @@ def import_recipe(body: ImportIn):
         existing = db.one("SELECT id FROM recipes WHERE source_url = ?", (url,))
         if existing:
             r = get_recipe(existing["id"])
+            _attach_to_plan(r, body.plan_entry_id)
             r["duplicate"] = True
             return r
         data = video.import_video_url(url) if video.is_video_url(url) else importer.import_url(url)
@@ -357,8 +365,47 @@ def import_recipe(body: ImportIn):
         return data
     via = data.pop("imported_with", None)
     r = _save_recipe(data)
+    _attach_to_plan(r, body.plan_entry_id)
     r["imported_with"] = via
     return r
+
+
+class FindIn(BaseModel):
+    query: str
+    description: Optional[str] = None
+    count: int = 4
+
+
+def _preview(hit: dict) -> dict | None:
+    """Read the recipe data on a found page, so the family can judge it before adding it."""
+    url = hit["url"]
+    try:
+        data = importer.from_structured(importer.fetch(url, timeout=12), url)
+    except Exception:
+        data = None
+    host = url.split("/")[2].removeprefix("www.") if url.count("/") >= 2 else url
+    out = {"url": url, "site": hit.get("site") or host, "why": hit.get("why"), "title": hit.get("title") or url, "readable": bool(data)}
+    if data:
+        out.update(title=data["title"], image_url=data.get("image_url"), description=data.get("description"),
+                   total_mins=data.get("total_mins"), servings=data.get("servings"),
+                   ingredient_count=len(data["ingredients"]), ingredients=data["ingredients"][:6])
+    existing = db.one("SELECT id FROM recipes WHERE source_url = ?", (url,))
+    out["library_id"] = existing["id"] if existing else None
+    return out
+
+
+@api.post("/ai/find-recipes")
+def find_recipes(body: FindIn):
+    """Real recipes from the web for a meal idea, previewed for review. Nothing is saved until they choose one."""
+    family_id()
+    from concurrent.futures import ThreadPoolExecutor
+    hits = ai.find_recipes(body.query.strip(), body.description or "", prefs(), max(2, min(body.count, 6)))
+    # one per URL
+    uniq = list({h["url"].split("#")[0]: h for h in hits}.values())
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        previews = [p for p in pool.map(_preview, uniq) if p]
+    previews.sort(key=lambda p: not p["readable"])  # pages with full recipe data first
+    return {"query": body.query, "results": previews[:max(2, min(body.count, 6))]}
 
 
 class GenerateIn(BaseModel):
