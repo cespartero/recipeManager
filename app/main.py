@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -15,7 +15,7 @@ from .auth import family_id, me, require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-VERSION = "1.1.0"
+VERSION = "1.3.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -970,6 +970,23 @@ app.include_router(api)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
+@app.middleware("http")
+async def no_stale_front_end(request: Request, call_next):
+    """After an update, browsers must check for new app files instead of reusing old copies."""
+    response = await call_next(request)
+    if request.url.path.startswith("/static/") or not request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
+
+
+def _index_html() -> str:
+    # versioned asset links, so an update always loads the new script and styles
+    with open(os.path.join(STATIC, "index.html")) as f:
+        html = f.read()
+    return (html.replace('/static/app.js"', f'/static/app.js?v={VERSION}"')
+                .replace('/static/styles.css"', f'/static/styles.css?v={VERSION}"'))
+
+
 @app.get("/manifest.webmanifest")
 def manifest():
     return FileResponse(os.path.join(STATIC, "manifest.webmanifest"), media_type="application/manifest+json")
@@ -984,4 +1001,4 @@ def sw():
 def spa(path: str):
     if path.startswith("api/"):
         raise HTTPException(404, "Not found")
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    return HTMLResponse(_index_html())

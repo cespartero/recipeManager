@@ -1301,6 +1301,7 @@ $("#userBtn").addEventListener("click", () => {
   openSheet(`
     <h2>${esc(u.display_name)}</h2>
     <div class="sub">Signed in as <b>${esc(u.username)}</b>${u.family_name ? ` · ${esc(u.family_name)}` : ""}${u.is_admin ? " · App admin" : ""}</div>
+    <p class="small muted" style="margin:0">Meal Planner version ${esc(S.status.version)}</p>
     <div class="actions">
       ${u.is_admin ? `<a class="btn" href="#/admin">${ic("users")} Families &amp; users</a>` : ""}
       ${u.family_id ? `<a class="btn" href="#/settings">${ic("sliders")} Family settings</a>` : ""}
