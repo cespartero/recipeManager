@@ -2,31 +2,42 @@
 
 A self-hosted family meal planner. Plan the week and move meals around, import recipes from links, build a shopping list in one tap, and get AI meal suggestions from Claude based on your history and preferences.
 
-## Run it
+## Run it in Portainer
 
-Every push to `main` builds a Docker image with GitHub Actions and publishes it to `ghcr.io/cespartero/recipemanager`. The image is also rebuilt weekly, so video imports keep working as sites change.
+Every push to `main` builds a Docker image with GitHub Actions and publishes it to `ghcr.io/cespartero/recipemanager`. The image is also rebuilt weekly, so video imports keep working as sites change. Portainer deploys the stack straight from this repo and pulls that image.
 
-On your Docker host:
+**1. Let Portainer pull the private image (once).** Create a GitHub personal access token (classic) with the `repo` and `read:packages` scopes. In Portainer, go to **Registries → Add registry → Custom registry**:
+- Name: `ghcr`
+- Registry URL: `ghcr.io`
+- Authentication: on, username `cespartero`, password = the token
+
+**2. Create the stack.** Go to **Stacks → Add stack**, name it `mealplanner`, and choose **Repository**:
+- Repository URL: `https://github.com/cespartero/recipemanager`
+- Repository reference: `refs/heads/main`
+- Compose path: `docker-compose.yml`
+- Authentication: on, username `cespartero`, personal access token = the same token
+- **Environment variables**: add `ANTHROPIC_API_KEY` = your key. Optional: `PORT` (default 8085), `ANTHROPIC_MODEL`, `TRANSCRIBE=off`, `WHISPER_MODEL`.
+
+Click **Deploy the stack**, then open `http://<docker-host>:8085`.
+
+**3. Updates.** Choose one:
+- **Automatic (recommended).** In the stack, turn on **GitOps updates → Webhook**, tick **Re-pull image**, and copy the webhook URL. In GitHub, go to the repo's **Settings → Secrets and variables → Actions → New repository secret**, name it `PORTAINER_WEBHOOK` and paste the URL. After each build, GitHub calls the webhook and Portainer redeploys with the new image. Portainer must be reachable from the internet for this (for example through your reverse proxy).
+- **Manual.** In the stack, click **Pull and redeploy** with **Re-pull image** ticked.
+
+Don't use the polling option: it can redeploy before GitHub has finished building the new image.
+
+**Your data** is in the `mealplanner_mealplanner-data` Docker volume, and it survives redeploys. Back it up with your usual volume backups, or use **Settings → Download backup** in the app. To keep the data in a host folder instead, see the comment in `docker-compose.yml`.
+
+### Without Portainer
 
 ```bash
-git clone https://github.com/cespartero/recipemanager.git
-cd recipemanager
-cp .env.example .env          # add your Anthropic API key (optional: the app works without AI)
-docker compose pull           # fetch the image GitHub built
-docker compose up -d
-```
-
-The repo is private, so the image is too. Log the Docker host in to GitHub's registry once, with a personal access token (classic) that has the `read:packages` scope:
-
-```bash
+git clone https://github.com/cespartero/recipemanager.git && cd recipemanager
+cp .env.example .env                 # add your ANTHROPIC_API_KEY
 echo <token> | docker login ghcr.io -u cespartero --password-stdin
+docker compose pull && docker compose up -d
 ```
 
-To update later: `git pull && docker compose pull && docker compose up -d`.
-
-To build on the host instead of pulling, run `docker compose up -d --build`. That needs no registry login.
-
-Open http://<your-docker-host>:8085. Data lives in `./data/mealplanner.db` (SQLite). Back up that folder, or use **Settings → Download backup**. If port 8085 is taken, change it in `docker-compose.yml`.
+To build on the host instead of pulling: `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 ## AI features (Claude API)
 
@@ -44,13 +55,13 @@ You get the API key from https://console.anthropic.com. It's billed per use, sep
 Paste (or share from your phone) a link from YouTube, TikTok, Instagram, Facebook, Vimeo, Pinterest or Reddit. Claude can't watch video or hear audio, so the app gathers what Claude can read and sends it in one API call:
 
 1. **The caption or description.** If it links to a written recipe page with proper recipe data, that recipe is imported directly (no AI needed).
-2. **What's said.** The app uses the video's captions. When a video has none, it transcribes the audio inside the container with [faster-whisper](https://github.com/SYSTRAN/faster-whisper). The speech model (~150 MB) downloads into `./data/models` the first time. Set `TRANSCRIBE=off` to skip this.
+2. **What's said.** The app uses the video's captions. When a video has none, it transcribes the audio inside the container with [faster-whisper](https://github.com/SYSTRAN/faster-whisper). The speech model (~150 MB) downloads into the data volume the first time. Set `TRANSCRIBE=off` to skip this.
 3. **What's shown.** Eight frames from through the video are included, so ingredient lists and quantities shown on screen are picked up.
 
 A typical short video takes 20–60 seconds to import. The recipe keeps a link back to the video.
 
-- **Instagram and Facebook** often refuse to share videos without a login. If those links fail, export your browser's cookies for those sites to `./data/cookies.txt` in Netscape format (for example with a "Get cookies.txt" browser extension). Treat that file like a password.
-- **When a site changes and imports start failing**, run the "Build Docker image" workflow from the repo's Actions tab (or wait for the weekly rebuild), then `docker compose pull && docker compose up -d` to pick up the latest yt-dlp.
+- **Instagram and Facebook** often refuse to share videos without a login. If those links fail, export your browser's cookies for those sites in Netscape format and put the file at `/data/cookies.txt` inside the container (for example `docker cp cookies.txt mealplanner:/data/cookies.txt`) (for example with a "Get cookies.txt" browser extension). Treat that file like a password.
+- **When a site changes and imports start failing**, run the "Build Docker image" workflow from the repo's Actions tab (or wait for the weekly rebuild), then redeploy (automatic if you set up the webhook) to pick up the latest yt-dlp.
 
 ## Using it
 
