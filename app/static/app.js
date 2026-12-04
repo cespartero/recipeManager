@@ -17,6 +17,7 @@ async function api(method, path, body) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* empty */ }
+  if (res.status === 401 && !path.startsWith("/auth/") && S.user) { showLogin("You've been signed out. Sign in again to carry on."); throw new Error("Please sign in."); }
   if (!res.ok) throw new Error((data && (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail))) || res.statusText);
   return data;
 }
@@ -186,10 +187,14 @@ async function route() {
   const h = location.hash.replace(/^#\/?/, "") || "plan";
   const [page, a, b] = h.split("/");
   $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === (page === "recipe" ? "recipes" : page)));
+  $("#adminTab")?.classList.toggle("active", page === "admin");
   closeSheet();
   cancelSwap();
   clearInterval(S.poll);
+  if (!S.user) return;
   try {
+    if (page === "admin") { await renderAdmin(); window.scrollTo(0, 0); return; }
+    if (!S.user.family_id) { noFamilyPage(); return; }
     if (page === "plan") await renderPlan(a);
     else if (page === "recipes") await renderRecipes();
     else if (page === "recipe" && a === "new") renderRecipeForm({ ingredients: [], instructions: [], tags: [] });
@@ -796,7 +801,8 @@ async function renderRecipe(id) {
   let servings = Number(qs.get("servings")) || base || S.prefs.household_size || 4;
   view.innerHTML = `
     <div class="row" style="margin-bottom:10px"><a class="btn ghost small" href="#/recipes">${ic("left")} Recipes</a><div class="spacer"></div>
-      <a class="btn small" href="#/recipe/${r.id}/edit">${ic("edit")} Edit</a><button class="btn small danger" id="del">${ic("trash")} Delete</button></div>
+      ${r.can_edit ? `<a class="btn small" href="#/recipe/${r.id}/edit">${ic("edit")} Edit</a><button class="btn small danger" id="del">${ic("trash")} Delete</button>`
+        : `<button class="btn small" id="copyBtn" title="Only ${esc(r.added_by_family || "the family that added it")} can change this recipe">${ic("copy")} Save a copy to edit</button>`}</div>
     <div class="recipe-hero ${r.image_url ? "" : "noimg"}">
       ${r.image_url ? `<div class="img" style="${picStyle(r)}"></div>` : ""}
       <div>
@@ -809,7 +815,7 @@ async function renderRecipe(id) {
         ${r.description ? `<p>${esc(r.description)}</p>` : ""}
         <div class="row" style="margin:10px 0">${stars(r.rating)}<button class="btn small ${r.favourite ? "primary" : ""}" id="fav">${favLabel(r.favourite)}</button></div>
         <div class="chips">${r.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
-        <p class="small muted">${r.times_cooked ? `Had ${r.times_cooked} time${r.times_cooked > 1 ? "s" : ""}, last ${ago(r.last_cooked)}.` : "Not had yet."}${r.next_planned ? ` Planned for ${fmtDay(r.next_planned)}.` : ""}</p>
+        <p class="small muted">${r.added_by_family ? `Added by ${esc(r.added_by_family)}. ` : ""}${r.times_cooked ? `You've had it ${r.times_cooked} time${r.times_cooked > 1 ? "s" : ""}, last ${ago(r.last_cooked)}.` : "Not had yet."}${r.next_planned ? ` Planned for ${fmtDay(r.next_planned)}.` : ""}</p>
         <div class="row"><button class="btn primary" id="toPlan">${ic("calendar")} Add to plan</button><button class="btn" id="toList">${ic("cart")} Add to shopping list</button></div>
       </div>
     </div>
@@ -823,7 +829,8 @@ async function renderRecipe(id) {
       <div>
         <h2>Method</h2>
         <ol class="steps">${r.instructions.map((s) => `<li>${esc(s)}</li>`).join("") || "<p class='muted'>No steps saved.</p>"}</ol>
-        ${r.notes ? `<h3>Notes</h3><p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ""}
+        <div class="row" style="margin-top:18px"><h3>Our notes</h3><span class="small muted">only your family sees these</span><div class="spacer"></div><button class="btn small ghost" id="notesBtn">${ic("edit")} ${r.notes ? "Edit" : "Add"}</button></div>
+        ${r.notes ? `<p style="white-space:pre-wrap">${esc(r.notes)}</p>` : `<p class="small muted">Tweaks, what the kids thought…</p>`}
       </div>
     </div>`;
   const drawIngs = () => {
@@ -846,7 +853,15 @@ async function renderRecipe(id) {
     try { const res = await POST("/shopping/from-recipe", { recipe_id: r.id, servings: base ? servings : null, lines }); shopToast(res); updateBadge(res.items); } catch (x) { fail(x); }
   }));
   $("#toPlan").addEventListener("click", () => openPlanPicker(r, servings));
-  $("#del").addEventListener("click", async () => {
+  $("#copyBtn")?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    try { const c = await POST(`/recipes/${r.id}/copy`); toast("Saved a copy you can edit"); location.hash = `#/recipe/${c.id}/edit`; } catch (x) { fail(x); }
+  }));
+  $("#notesBtn").addEventListener("click", () => openSheet(`<h2>Our notes</h2><div class="sub">${esc(r.title)} · only your family sees these</div>
+    <textarea id="notesTxt" autofocus>${esc(r.notes)}</textarea><div class="row" style="margin-top:10px"><button class="btn primary" id="notesSave">Save</button></div>`,
+  (root) => $("#notesSave", root).addEventListener("click", async () => {
+    try { await PATCH(`/recipes/${r.id}`, { notes: $("#notesTxt", root).value || null }); closeSheet(); renderRecipe(r.id); } catch (x) { fail(x); }
+  })));
+  $("#del")?.addEventListener("click", async () => {
     if (!(await askConfirm(`Delete “${r.title}”? Planned meals keep their name.`, "Delete"))) return;
     try { await DEL(`/recipes/${r.id}`); location.hash = "#/recipes"; } catch (e) { fail(e); }
   });
@@ -886,7 +901,7 @@ function renderRecipeForm(r) {
         <label class="field"><span>Description</span><input type="text" name="description" value="${esc(r.description)}"></label>
         <label class="field"><span>Image link</span><input type="url" name="image_url" value="${esc(r.image_url)}"></label>
         <label class="field"><span>Source link</span><input type="url" name="source_url" value="${esc(r.source_url)}"></label>
-        <label class="field"><span>Notes</span><textarea name="notes" placeholder="Tweaks, what the kids thought…">${esc(r.notes)}</textarea></label>
+        <label class="field"><span>Our notes</span><small style="margin:0 0 5px">Only your family sees these.</small><textarea name="notes" placeholder="Tweaks, what the kids thought…">${esc(r.notes)}</textarea></label>
         <div class="row"><button class="btn primary" type="submit">Save</button></div>
       </form>
     </div>`;
@@ -1000,7 +1015,7 @@ async function renderSettings() {
   const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   view.innerHTML = `
   <div class="settings">
-    <h1 style="margin-bottom:16px">Settings</h1>
+    <h1 style="margin-bottom:4px">Family settings</h1><p class="muted" style="margin:0 0 16px">${esc(S.user.family_name)} · shared by everyone in your family</p>
     <form id="pf">
       <section class="card">
         <h2>Household</h2>
@@ -1035,7 +1050,7 @@ async function renderSettings() {
     </section>
     <section class="card">
       <h2>Backup</h2>
-      <p class="small muted">Everything lives in one SQLite file in the container's <code>/data</code> volume. You can also download it all as JSON.</p>
+      <p class="small muted">${S.user.is_admin ? "As admin, the download includes every family's data and the whole recipe library." : "Download your family's plan, shopping list, ratings and the recipes you've added."}</p>
       <a class="btn" href="/api/export" download>${ic("download")} Download backup</a>
       <p class="small muted" style="margin-top:12px">Version ${esc(S.status.version)}</p>
     </section>
@@ -1054,24 +1069,307 @@ async function renderSettings() {
   });
 }
 
+/* ================================================================ sign-in, first-run setup, user menu */
+const AUTH_APPS = "Microsoft Authenticator or Google Authenticator";
+function lastUsername() { try { return localStorage.getItem("lastUser") || ""; } catch { return ""; } }
+function rememberUsername(u) { try { localStorage.setItem("lastUser", u); } catch { /* private mode */ } }
+
+function signedOutShell(on) {
+  document.body.classList.toggle("signed-out", on);
+  if (on) { closeSheet(); cancelSwap(); clearInterval(S.poll); }
+}
+
+function codeInput(id = "code") {
+  return `<input type="text" id="${id}" class="codein" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" maxlength="7" placeholder="123 456" aria-label="6-digit code" required>`;
+}
+function bindCodeAutoSubmit(form, id = "code") {
+  const el = $("#" + id, form);
+  el.addEventListener("input", () => {
+    el.value = el.value.replace(/[^0-9]/g, "").slice(0, 6).replace(/^(\d{3})(\d)/, "$1 $2");
+    if (el.value.replace(/\s/g, "").length === 6) form.requestSubmit();
+  });
+}
+
+function showLogin(message) {
+  signedOutShell(true);
+  S.user = null;
+  view.innerHTML = `
+    <div class="authwrap"><form class="card authcard" id="loginForm" autocomplete="on">
+      <div class="authlogo">${ic("pot")}</div>
+      <h1>Sign in</h1>
+      <p class="muted">Enter your username and the 6-digit code for Meal Planner from your authenticator app.</p>
+      ${message ? `<div class="ai-note">${esc(message)}</div>` : ""}
+      <label class="field"><span>Username</span><input type="text" id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(lastUsername())}"></label>
+      <label class="field"><span>Code</span>${codeInput()}</label>
+      <button class="btn primary wide" type="submit">Sign in</button>
+      <p class="small muted" style="margin-top:14px">New phone or lost your code? Ask the app admin to reset your authenticator.</p>
+    </form></div>`;
+  const form = $("#loginForm");
+  (lastUsername() ? $("#code") : $("#username")).focus();
+  bindCodeAutoSubmit(form);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("button[type=submit]", form);
+    const username = $("#username").value.trim();
+    await busy(btn, async () => {
+      try {
+        await POST("/auth/login", { username, code: $("#code").value.replace(/\s/g, "") });
+        rememberUsername(username);
+        await startApp();
+      } catch (x) { $("#code").value = ""; $("#code").focus(); fail(x); }
+    }, "Signing in…");
+  });
+}
+
+function showSetup() {
+  signedOutShell(true);
+  view.innerHTML = `
+    <div class="authwrap"><form class="card authcard" id="setupForm">
+      <div class="authlogo">${ic("pot")}</div>
+      <h1>Set up Meal Planner</h1>
+      <p class="muted">Create the admin account. You'll manage families and users from it.</p>
+      <label class="field"><span>Setup code</span><input type="text" id="setupCode" autocapitalize="characters" spellcheck="false" required placeholder="XXXX-XXXX-XXXX">
+        <small>Printed in the container's log: in Portainer, open the <b>mealplanner</b> container and choose <b>Logs</b>.</small></label>
+      <label class="field"><span>Your name</span><input type="text" id="dname" required placeholder="e.g. Carlo"></label>
+      <label class="field"><span>Username</span><input type="text" id="uname" autocapitalize="none" spellcheck="false" required placeholder="e.g. carlo"><small>What you'll type to sign in.</small></label>
+      <label class="field"><span>Your family</span><input type="text" id="fname" placeholder="e.g. Espartero family"><small>Creates your family and puts you in it. Leave empty if you'll only manage the app.</small></label>
+      <button class="btn primary wide" type="submit">Next: add your authenticator</button>
+    </form></div>`;
+  $("#setupCode").focus();
+  $("#setupForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const setup_code = $("#setupCode").value.trim();
+    const username = $("#uname").value.trim();
+    await busy($("#setupForm button[type=submit]"), async () => {
+      try {
+        const en = await POST("/auth/setup", { setup_code, username, display_name: $("#dname").value, family_name: $("#fname").value });
+        showEnrolStep(en, setup_code);
+      } catch (x) { fail(x); }
+    });
+  });
+}
+function enrolHtml(en) {
+  return `
+    <ol class="enrol">
+      <li>Open <b>${AUTH_APPS}</b> on the phone and tap <b>+</b> to add an account (choose "Other account" if asked).</li>
+      <li>Scan this QR code:<div class="qr">${en.qr_svg}</div>
+        <details><summary>Can't scan? Enter the key instead</summary><p class="small">Account: <b>${esc(en.username)}</b><br>Key: <code class="key">${esc(en.secret)}</code><br>Type: time-based</p></details></li>
+      <li>The app shows <b>Meal Planner (${esc(en.username)})</b> with a 6-digit code that changes every 30 seconds.</li>
+    </ol>`;
+}
+function showEnrolStep(en, setupCode) {
+  view.innerHTML = `
+    <div class="authwrap"><form class="card authcard" id="confirmForm">
+      <h1>Add your authenticator</h1>
+      ${enrolHtml(en)}
+      <label class="field"><span>Enter the code it shows to finish</span>${codeInput()}</label>
+      <button class="btn primary wide" type="submit">Finish setup</button>
+    </form></div>`;
+  const form = $("#confirmForm");
+  bindCodeAutoSubmit(form);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await busy($("button[type=submit]", form), async () => {
+      try {
+        await POST("/auth/setup/confirm", { setup_code: setupCode, username: en.username, code: $("#code").value.replace(/\s/g, "") });
+        rememberUsername(en.username);
+        toast("You're set up. Next, add your family's members from Admin.", 5000);
+        await startApp("#/admin");
+      } catch (x) { $("#code").value = ""; fail(x); }
+    });
+  });
+}
+
+function renderUserButton() {
+  const b = $("#userBtn");
+  if (!S.user) { b.hidden = true; return; }
+  b.hidden = false;
+  b.innerHTML = `<span class="avatar">${initial(S.user.display_name)}</span><span class="uname">${esc(S.user.display_name)}</span>`;
+  $("#adminTab").hidden = !S.user.is_admin;
+}
+$("#userBtn").addEventListener("click", () => {
+  const u = S.user;
+  openSheet(`
+    <h2>${esc(u.display_name)}</h2>
+    <div class="sub">Signed in as <b>${esc(u.username)}</b>${u.family_name ? ` · ${esc(u.family_name)}` : ""}${u.is_admin ? " · App admin" : ""}</div>
+    <div class="actions">
+      ${u.is_admin ? `<a class="btn" href="#/admin">${ic("users")} Families &amp; users</a>` : ""}
+      ${u.family_id ? `<a class="btn" href="#/settings">${ic("sliders")} Family settings</a>` : ""}
+      <button class="btn danger" id="signOut">${ic("undo")} Sign out</button>
+    </div>`, (root) => {
+    $$("a", root).forEach((a) => a.addEventListener("click", closeSheet));
+    $("#signOut", root).addEventListener("click", async () => {
+      try { await POST("/auth/logout"); } catch { /* signed out anyway */ }
+      showLogin();
+    });
+  });
+});
+
+/* ================================================================ admin: families and users */
+async function renderAdmin() {
+  if (!S.user?.is_admin) { location.hash = "#/plan"; return; }
+  const data = await GET("/admin/overview");
+  const famName = (id) => data.families.find((f) => f.id === id)?.name;
+  view.innerHTML = `
+  <div class="settings admin">
+    <div class="pagehead"><h1>Families &amp; users</h1></div>
+    <section class="card">
+      <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Families</h2><div class="spacer"></div><button class="btn small primary" id="newFam">${ic("plus")} New family</button></div>
+      <p class="small muted" style="margin-top:0">Each family has its own plan, shopping list, preferences and ratings. Everyone shares the recipe library.</p>
+      ${data.families.length ? `<ul class="alist">${data.families.map((f) => `
+        <li><div class="ainfo"><b>${esc(f.name)}</b><span class="small muted">${f.members} member${f.members === 1 ? "" : "s"} · ${f.recipes} recipe${f.recipes === 1 ? "" : "s"} added${f.last_planned ? ` · planned up to ${fmtDay(f.last_planned)}` : ""}</span></div>
+          <button class="btn small" data-fam="${f.id}">${ic("edit")} Edit</button></li>`).join("")}</ul>` : `<p class="muted">No families yet.</p>`}
+    </section>
+    <section class="card">
+      <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Users</h2><div class="spacer"></div><button class="btn small primary" id="newUser" ${data.families.length ? "" : "disabled title='Create a family first'"}>${ic("plus")} New user</button></div>
+      <ul class="alist">${data.users.map((u) => `
+        <li><span class="avatar">${initial(u.display_name)}</span>
+          <div class="ainfo"><b>${esc(u.display_name)}</b> <span class="small muted">${esc(u.username)}</span>
+            <span class="badges">${u.family_name ? `<span class="tag">${esc(u.family_name)}</span>` : `<span class="tag warn">No family</span>`}
+            ${u.is_admin ? `<span class="tag dark">Admin</span>` : ""}${!u.active ? `<span class="tag warn">Disabled</span>` : ""}${u.locked ? `<span class="tag warn">Locked</span>` : ""}
+            ${!u.totp_enrolled ? `<span class="tag warn">Not signed in yet</span>` : ""}</span>
+            <span class="small muted">${u.last_login ? `Last signed in ${ago(u.last_login.slice(0, 10))}` : "Never signed in"}</span></div>
+          <button class="btn small" data-user="${u.id}">${ic("edit")} Manage</button></li>`).join("")}</ul>
+    </section>
+  </div>`;
+  const reload = () => renderAdmin().catch(fail);
+  $("#newFam").addEventListener("click", () => openFamilySheet(null, reload));
+  $$("[data-fam]").forEach((b) => b.addEventListener("click", () => openFamilySheet(data.families.find((f) => f.id === Number(b.dataset.fam)), reload)));
+  $("#newUser").addEventListener("click", () => openUserSheet(null, data.families, reload));
+  $$("[data-user]").forEach((b) => b.addEventListener("click", () => openUserSheet(data.users.find((u) => u.id === Number(b.dataset.user)), data.families, reload, famName)));
+}
+
+function openFamilySheet(f, reload) {
+  openSheet(`
+    <h2>${f ? "Edit family" : "New family"}</h2>
+    <form id="famForm"><label class="field"><span>Family name</span><input type="text" id="famName" required value="${esc(f?.name)}" placeholder="e.g. Nguyen family" autofocus></label>
+    <div class="row"><button class="btn primary" type="submit">${f ? "Save" : "Create family"}</button>
+    ${f ? `<div class="spacer"></div><button class="btn danger" type="button" id="famDel">${ic("trash")} Delete family</button>` : ""}</div></form>`,
+  (root) => {
+    $("#famForm", root).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        if (f) await PATCH(`/admin/families/${f.id}`, { name: $("#famName", root).value });
+        else await POST("/admin/families", { name: $("#famName", root).value });
+        closeSheet(); toast(f ? "Saved" : "Family created"); reload();
+      } catch (x) { fail(x); }
+    });
+    $("#famDel", root)?.addEventListener("click", async () => {
+      if (!(await askConfirm(`Delete ${f.name}? Their meal plan, shopping list and preferences are deleted. Recipes they added stay in the shared library, and their members stay as users without a family.`, "Delete family"))) return;
+      try { await DEL(`/admin/families/${f.id}`); toast("Family deleted"); reload(); } catch (x) { fail(x); }
+    });
+  });
+}
+
+function showEnrolment(en, who, reload) {
+  openSheet(`
+    <h2>Set up ${esc(who)}'s authenticator</h2>
+    <div class="sub">Do this with ${esc(who)}, on their phone. This QR code is only shown now. If it's lost, reset the authenticator to get a new one.</div>
+    ${enrolHtml(en)}
+    <p class="small">Then ${esc(who)} signs in with username <b>${esc(en.username)}</b> and the code from the app.</p>
+    <div class="row"><button class="btn primary" data-close>Done</button></div>`);
+  $("#sheetWrap").addEventListener("click", function done(e) { if (e.target.closest("[data-close]")) { $("#sheetWrap").removeEventListener("click", done); reload(); } });
+}
+
+function openUserSheet(u, families, reload) {
+  const famOptions = (sel) => `<option value="">No family</option>` + families.map((f) => `<option value="${f.id}" ${f.id === sel ? "selected" : ""}>${esc(f.name)}</option>`).join("");
+  if (!u) {
+    openSheet(`
+      <h2>New user</h2>
+      <form id="userForm">
+        <label class="field"><span>Name</span><input type="text" id="dname" required placeholder="e.g. Samantha" autofocus></label>
+        <label class="field"><span>Username</span><input type="text" id="uname" required autocapitalize="none" spellcheck="false" placeholder="e.g. samantha"><small>What they'll type to sign in. Letters, numbers, dots and dashes.</small></label>
+        <label class="field"><span>Family</span><select id="ufam">${famOptions(S.user.family_id)}</select></label>
+        <label class="check"><input type="checkbox" id="uadmin"> App admin (can manage families and users)</label>
+        <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Create and show QR code</button></div>
+      </form>`, (root) => {
+      $("#dname", root).addEventListener("input", (e) => { const un = $("#uname", root); if (!un.dataset.touched) un.value = e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ""); });
+      $("#uname", root).addEventListener("input", (e) => (e.target.dataset.touched = "1"));
+      $("#userForm", root).addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const name = $("#dname", root).value.trim();
+        try {
+          const en = await POST("/admin/users", { username: $("#uname", root).value, display_name: name, family_id: Number($("#ufam", root).value) || null, is_admin: $("#uadmin", root).checked });
+          showEnrolment(en, name, reload);
+        } catch (x) { fail(x); }
+      });
+    });
+    return;
+  }
+  const self = u.id === S.user.id;
+  openSheet(`
+    <h2>${esc(u.display_name)}</h2><div class="sub">Username <b>${esc(u.username)}</b></div>
+    <form id="userForm">
+      <label class="field"><span>Name</span><input type="text" id="dname" required value="${esc(u.display_name)}"></label>
+      <label class="field"><span>Family</span><select id="ufam">${famOptions(u.family_id)}</select></label>
+      <label class="check"><input type="checkbox" id="uadmin" ${u.is_admin ? "checked" : ""}> App admin</label>
+      <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Save</button></div>
+    </form>
+    <div class="actions">
+      <button class="btn" id="uReset">${ic("undo")} Reset authenticator (new QR code)</button>
+      ${u.locked ? `<button class="btn" id="uUnlock">${ic("check")} Unlock (too many wrong codes)</button>` : ""}
+      ${self ? "" : `<button class="btn" id="uActive">${u.active ? ic("ban") + " Disable sign-in" : ic("check") + " Enable sign-in"}</button>
+      <button class="btn danger" id="uDel">${ic("trash")} Delete user</button>`}
+    </div>`,
+  (root) => {
+    $("#userForm", root).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await PATCH(`/admin/users/${u.id}`, { display_name: $("#dname", root).value, family_id: Number($("#ufam", root).value) || null, is_admin: $("#uadmin", root).checked });
+        closeSheet(); toast("Saved");
+        if (self) { await loadMe(); renderUserButton(); }
+        reload();
+      } catch (x) { fail(x); }
+    });
+    $("#uReset", root).addEventListener("click", async () => {
+      if (!(await askConfirm(`Reset ${u.display_name}'s authenticator? Their current code stops working and they're signed out everywhere until they scan the new QR code.`, "Reset"))) return;
+      try { const en = await POST(`/admin/users/${u.id}/reset-authenticator`); if (self) toast("Scan the new code now, then sign in again.", 5000); showEnrolment(en, u.display_name, self ? () => showLogin() : reload); } catch (x) { fail(x); }
+    });
+    $("#uUnlock", root)?.addEventListener("click", async () => { try { await PATCH(`/admin/users/${u.id}`, { unlock: true }); closeSheet(); toast("Unlocked"); reload(); } catch (x) { fail(x); } });
+    $("#uActive", root)?.addEventListener("click", async () => { try { await PATCH(`/admin/users/${u.id}`, { active: !u.active }); closeSheet(); toast(u.active ? "Sign-in disabled" : "Sign-in enabled"); reload(); } catch (x) { fail(x); } });
+    $("#uDel", root)?.addEventListener("click", async () => {
+      if (!(await askConfirm(`Delete ${u.display_name}? Their family's plan and recipes stay.`, "Delete user"))) return;
+      try { await DEL(`/admin/users/${u.id}`); toast("User deleted"); reload(); } catch (x) { fail(x); }
+    });
+  });
+}
+
 /* ================================================================ boot */
+async function loadMe() {
+  S.user = (await GET("/auth/me")).user;
+  return S.user;
+}
+function noFamilyPage() {
+  view.innerHTML = `<div class="empty">${ic("users")}<br><b>Your account isn't in a family yet.</b><br>${S.user.is_admin ? `Add yourself to a family in <a href="#/admin">Families &amp; users</a> to start planning.` : "Ask the app admin to add you to your family."}</div>`;
+}
+async function startApp(hash) {
+  try { await loadMe(); } catch { return showLogin(); }
+  signedOutShell(false);
+  renderUserButton();
+  if (S.user.family_id) {
+    S.prefs = await GET("/preferences");
+    S.anchor = null; S.mode = null; S.recipes = null;
+    GET("/shopping").then((d) => updateBadge(d.items)).catch(() => {});
+  } else S.prefs = null;
+  const pending = (() => { try { const v = sessionStorage.getItem("pendingShare"); sessionStorage.removeItem("pendingShare"); return v; } catch { return null; } })();
+  if (hash) history.replaceState(null, "", hash);
+  await route();
+  if (pending && S.user.family_id) { location.hash = "#/recipes"; await importUrl(pending); }
+}
 async function boot() {
-  try {
-    [S.status, S.prefs] = await Promise.all([GET("/status"), GET("/preferences")]);
-  } catch (e) { view.innerHTML = `<div class="empty">Can't reach the server.<br><small>${esc(e.message)}</small></div>`; return; }
-  // Android share sheet → /share?url=…&text=…
+  try { S.status = await GET("/status"); }
+  catch (e) { view.innerHTML = `<div class="empty">Can't reach the server.<br><small>${esc(e.message)}</small></div>`; return; }
+  // Android share sheet → /share?url=…&text=…  (kept until signed in)
   if (location.pathname === "/share") {
     const q = new URLSearchParams(location.search);
     const found = [q.get("url"), q.get("text"), q.get("title")].join(" ").match(/https?:\/\/\S+/);
     history.replaceState(null, "", "/#/recipes");
-    await route();
-    if (found) await importUrl(found[0]);
+    if (found) { try { sessionStorage.setItem("pendingShare", found[0]); } catch { /* private mode */ } }
     else toast("No link found in what was shared");
-  } else {
-    await route();
   }
-  GET("/shopping").then((d) => updateBadge(d.items)).catch(() => {});
+  if (S.status.needs_setup) return showSetup();
+  await startApp();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
-document.addEventListener("visibilitychange", () => { if (!document.hidden && location.hash.startsWith("#/plan") && !drag) refreshPlan().catch(() => {}); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && S.user && location.hash.startsWith("#/plan") && !drag) refreshPlan().catch(() => {}); });
 boot();

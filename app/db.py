@@ -7,9 +7,41 @@ from datetime import datetime
 
 DB_PATH = os.environ.get("DB_PATH", "/data/mealplanner.db")
 
-JSON_COLS = {"ingredients", "instructions", "tags", "sources", "value"}
+JSON_COLS = {"ingredients", "instructions", "tags", "sources", "value", "preferences"}
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS families (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    preferences TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    family_id INTEGER REFERENCES families(id) ON DELETE SET NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    totp_secret TEXT NOT NULL,
+    totp_enrolled INTEGER NOT NULL DEFAULT 0,
+    last_step INTEGER NOT NULL DEFAULT 0,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    last_login TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    user_agent TEXT
+);
+
+-- The recipe library is shared by every family.
 CREATE TABLE IF NOT EXISTS recipes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
@@ -23,15 +55,25 @@ CREATE TABLE IF NOT EXISTS recipes (
     ingredients TEXT NOT NULL DEFAULT '[]',
     instructions TEXT NOT NULL DEFAULT '[]',
     tags TEXT NOT NULL DEFAULT '[]',
-    notes TEXT,
-    rating INTEGER,
-    favourite INTEGER NOT NULL DEFAULT 0,
+    family_id INTEGER REFERENCES families(id) ON DELETE SET NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 
+-- What each family thinks of a recipe: kept private to that family.
+CREATE TABLE IF NOT EXISTS recipe_family (
+    recipe_id INTEGER NOT NULL REFERENCES recipes(id) ON DELETE CASCADE,
+    family_id INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+    rating INTEGER,
+    favourite INTEGER NOT NULL DEFAULT 0,
+    notes TEXT,
+    PRIMARY KEY (recipe_id, family_id)
+);
+
 CREATE TABLE IF NOT EXISTS plan_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
     date TEXT NOT NULL,
     meal TEXT NOT NULL DEFAULT 'dinner',
     position INTEGER NOT NULL DEFAULT 0,
@@ -43,10 +85,11 @@ CREATE TABLE IF NOT EXISTS plan_entries (
     rating INTEGER,
     created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_plan_date ON plan_entries(date);
+CREATE INDEX IF NOT EXISTS idx_plan_family_date ON plan_entries(family_id, date);
 
 CREATE TABLE IF NOT EXISTS shopping_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    family_id INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     key TEXT NOT NULL,
     qty REAL,
@@ -56,6 +99,7 @@ CREATE TABLE IF NOT EXISTS shopping_items (
     sources TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_shop_family ON shopping_items(family_id);
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -78,10 +122,9 @@ def _row(row: sqlite3.Row | None) -> dict | None:
                 d[k] = json.loads(d[k])
             except json.JSONDecodeError:
                 pass
-    if "favourite" in d:
-        d["favourite"] = bool(d["favourite"])
-    if "checked" in d:
-        d["checked"] = bool(d["checked"])
+    for k in ("favourite", "checked", "is_admin", "active", "totp_enrolled", "can_edit"):
+        if k in d and d[k] is not None:
+            d[k] = bool(d[k])
     return d
 
 

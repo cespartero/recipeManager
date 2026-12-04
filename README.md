@@ -1,6 +1,15 @@
 # Meal Planner
 
-A self-hosted family meal planner. Plan the week and move meals around, import recipes from links, build a shopping list in one tap, and get AI meal suggestions from Claude based on your history and preferences.
+A self-hosted meal planner for several families. Plan the week and move meals around, import recipes from websites and videos, build a shopping list in one tap, and get AI meal suggestions from Claude based on your history and preferences.
+
+## Families, users and sign-in
+
+- **Families** each have their own meal plan, shopping list, preferences, ratings, favourites and recipe notes.
+- **The recipe library is shared** by every family. Only the family that added a recipe (or the app admin) can edit or delete it; anyone else can save a copy to change.
+- **Users** belong to one family. They sign in with a username and a 6-digit code from Microsoft Authenticator or Google Authenticator. There are no passwords. A sign-in lasts 90 days on each device.
+- **The app admin** creates families and users, and can move users between families, reset a lost authenticator, unlock an account after too many wrong codes, disable sign-in, or delete a user. There is no public sign-up.
+
+Codes can only be used once, and 5 wrong codes lock the account for 10 minutes. Put the app behind HTTPS (your reverse proxy) before you use it outside your home network.
 
 ## Run it in Portainer
 
@@ -20,13 +29,17 @@ Every push to `main` builds a Docker image with GitHub Actions and publishes it 
 
 Click **Deploy the stack**, then open `http://<docker-host>:8085`.
 
+**First run: create the admin.** The app asks for a one-time setup code. Find it in Portainer under **Containers → mealplanner → Logs**, in a box headed "FIRST-TIME SETUP". Enter it with your name, a username and your family's name, then scan the QR code with your authenticator app and enter the code it shows. Until this is done nobody can use the app, and the setup code changes each time the container restarts.
+
+**Add people.** Go to **Admin → New user**, choose their family, and have them scan the QR code on their phone. The QR code is shown once. If it's lost, use **Reset authenticator** to make a new one.
+
 **3. Updates.** Choose one:
 - **Automatic (recommended).** In the stack, turn on **GitOps updates → Webhook**, tick **Re-pull image**, and copy the webhook URL. In GitHub, go to the repo's **Settings → Secrets and variables → Actions → New repository secret**, name it `PORTAINER_WEBHOOK` and paste the URL. After each build, GitHub calls the webhook and Portainer redeploys with the new image. Portainer must be reachable from the internet for this (for example through your reverse proxy).
 - **Manual.** In the stack, click **Pull and redeploy** with **Re-pull image** ticked.
 
 Don't use the polling option: it can redeploy before GitHub has finished building the new image.
 
-**Your data** is in the `mealplanner_mealplanner-data` Docker volume, and it survives redeploys. Back it up with your usual volume backups, or use **Settings → Download backup** in the app. To keep the data in a host folder instead, see the comment in `docker-compose.yml`.
+**Your data** is in the `mealplanner_mealplanner-data` Docker volume, and it survives redeploys. Back it up with your usual volume backups, or use **Family settings → Download backup** in the app (the admin's download includes every family). To keep the data in a host folder instead, see the comment in `docker-compose.yml`.
 
 ### Without Portainer
 
@@ -68,13 +81,14 @@ A typical short video takes 20–60 seconds to import. The recipe keeps a link b
 - **Plan**: switch between **Week** (Mon–Sun), **Next 7 days** (from today) and **Month**. Drag a meal to another day to move it, or onto another meal to swap them; on a phone, press and hold first. Tap a meal to move it, swap it, change it, rate it, or mark it cooked or skipped. In the month view on a phone, tap a day to see and change its meals. The ⋯ menu on a day swaps whole days, and the ⋯ menu at the top copies the previous 7 days.
 - **Recipes**: paste a link to a recipe page or a video and press Import. Most recipe sites (RecipeTin Eats, taste.com.au, BBC Good Food and so on) import straight from the recipe data in the page.
 - **Shopping**: tap the cart on the week, a day, a meal or a recipe. Ingredients are scaled to servings and merged ("1 onion" + "1 onion" becomes "2 onion"). They're grouped by aisle, and pantry staples (set in Settings) are skipped. The list refreshes every 15 seconds, so two phones can shop together.
-- **Settings**: household size, which meals to plan, likes, dislikes and busy nights. These shape the AI suggestions.
+- **Family settings**: household size, which meals to plan, likes, dislikes and busy nights. These shape the AI suggestions and are shared by everyone in the family.
+- **Admin** (app admin only): families and users.
 
 ## Install on Android and share links straight in
 
 Put the app behind HTTPS (for example `meals.yourdomain` on your reverse proxy). Open it in Chrome and choose **Add to Home screen**. It installs like an app and shows up in Android's **Share** menu, so sharing a recipe page from Chrome, or a video from the YouTube, TikTok or Instagram app, imports it. Installing and sharing need HTTPS; over plain http the app still works as a normal web page.
 
-There's no login, so keep the app on your home network or put it behind your proxy's auth.
+If you share a link to the app before signing in, it imports once you've signed in.
 
 ## Development
 
@@ -83,7 +97,8 @@ pip install -r requirements.txt
 DB_PATH=./data/dev.db uvicorn app.main:app --reload
 ```
 
-- `app/main.py`: the API (FastAPI)
+- `app/main.py`: the API (FastAPI); every plan, list and preference query is scoped to the signed-in user's family
+- `app/auth.py`: authenticator sign-in (TOTP), sessions, lockout and first-run setup
 - `app/ingredients.py`: ingredient parsing, scaling, merging and aisle categories
 - `app/importer.py`: recipe import from web pages (schema.org data via recipe-scrapers, with Claude as a fallback)
 - `app/video.py`: recipe import from video links (yt-dlp, captions or faster-whisper, ffmpeg frames, Claude)

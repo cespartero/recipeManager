@@ -58,7 +58,27 @@
     plan: [],
     shop: [],
     nextId: 1000,
+    signedIn: true,
+    families: [{ id: 1, name: "Espartero family", created_at: now() }, { id: 2, name: "Nguyen family", created_at: now() }],
+    users: [
+      { id: 1, username: "carlo", display_name: "Carlo", family_id: 1, is_admin: true, active: true, totp_enrolled: true, last_login: T, locked: false },
+      { id: 2, username: "samantha", display_name: "Samantha", family_id: 1, is_admin: false, active: true, totp_enrolled: true, last_login: day(-2), locked: false },
+      { id: 3, username: "linh", display_name: "Linh", family_id: 2, is_admin: false, active: true, totp_enrolled: false, last_login: null, locked: false },
+    ],
   };
+  // a sample QR (real app makes a fresh one per user)
+  const SAMPLE_QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="29" height="29" fill="#fff"/>' +
+    [...Array(29 * 29)].map((_, i) => { const x = i % 29, y = Math.floor(i / 29); const finder = (a, b) => x >= a && x < a + 7 && y >= b && y < b + 7;
+      const f = finder(1, 1) || finder(21, 1) || finder(1, 21); let on;
+      if (f) { const fx = finder(1, 1) ? x - 1 : finder(21, 1) ? x - 21 : x - 1, fy = finder(1, 21) ? y - 21 : y - 1; on = fx === 0 || fx === 6 || fy === 0 || fy === 6 || (fx >= 2 && fx <= 4 && fy >= 2 && fy <= 4); }
+      else on = x > 0 && y > 0 && x < 28 && y < 28 && ((x * 7 + y * 13 + x * y) % 5 < 2);
+      return on ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : ""; }).join("") + "</svg>";
+  const enrol = (u) => ({ username: u.username, uri: "otpauth://totp/Meal%20Planner:" + u.username, secret: "JBSW Y3DP EHPK 3PXP", qr_svg: SAMPLE_QR });
+  const meUser = () => { const u = db.users[0]; return { ...u, family_name: db.families.find((f) => f.id === u.family_id)?.name }; };
+  const overview = () => ({
+    families: db.families.map((f) => ({ ...f, members: db.users.filter((u) => u.family_id === f.id).length, recipes: f.id === 1 ? db.recipes.length : 0, last_planned: f.id === 1 ? day(9) : null })),
+    users: db.users.map((u) => ({ ...u, family_name: db.families.find((f) => f.id === u.family_id)?.name })).sort((a, b) => a.display_name.localeCompare(b.display_name)),
+  });
   const P = (date, recipe_id, title, status = "planned", rating = null, notes = null) => {
     const r = db.recipes.find((x) => x.id === recipe_id);
     db.plan.push({ id: db.nextId++, date, meal: "dinner", position: 0, recipe_id, title: r ? r.title : title, servings: null, notes, status, rating, created_at: now() });
@@ -145,7 +165,7 @@
   const stats = (r) => {
     const past = db.plan.filter((p) => p.recipe_id === r.id && p.date <= T && p.status !== "skipped").map((p) => p.date).sort();
     const fut = db.plan.filter((p) => p.recipe_id === r.id && p.date > T).map((p) => p.date).sort();
-    return { ...r, tags: [...r.tags], ingredients: [...r.ingredients], instructions: [...r.instructions], times_cooked: past.length, last_cooked: past.at(-1) || null, next_planned: fut[0] || null };
+    return { ...r, tags: [...r.tags], ingredients: [...r.ingredients], instructions: [...r.instructions], can_edit: true, added_by_family: "Espartero family", times_cooked: past.length, last_cooked: past.at(-1) || null, next_planned: fut[0] || null };
   };
   const entry = (e) => {
     const r = db.recipes.find((x) => x.id === e.recipe_id);
@@ -202,11 +222,27 @@
   async function handle(method, path, q, b) {
     const seg = path.split("/").filter(Boolean); // e.g. ["recipes","3"]
     const id = Number(seg[1]);
-    if (path === "/status") return { version: "1.0.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T };
+    if (path === "/status") return { version: "1.1.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
+    if (path === "/auth/login") { await wait(500); if (!/^\d{6}$/.test(b.code || "")) throw [401, "That username and code don't match. (Prototype: any 6 digits work.)"]; db.signedIn = true; return { user: meUser() }; }
+    if (path === "/auth/logout") { db.signedIn = false; return { ok: true }; }
+    if (!db.signedIn) throw [401, "Please sign in."];
+    if (path === "/auth/me") return { user: meUser() };
+    if (path === "/admin/overview") return overview();
+    if (path === "/admin/families" && method === "POST") { db.families.push({ id: db.nextId++, name: b.name, created_at: now() }); return {}; }
+    if (seg[0] === "admin" && seg[1] === "families") { const fid = Number(seg[2]); if (method === "DELETE") { db.families = db.families.filter((f) => f.id !== fid); db.users.forEach((u) => u.family_id === fid && (u.family_id = null)); } else db.families.find((f) => f.id === fid).name = b.name; return { ok: true }; }
+    if (path === "/admin/users" && method === "POST") { const u = { id: db.nextId++, username: b.username.toLowerCase(), display_name: b.display_name, family_id: b.family_id, is_admin: b.is_admin, active: true, totp_enrolled: false, last_login: null, locked: false }; db.users.push(u); return enrol(u); }
+    if (seg[0] === "admin" && seg[1] === "users") {
+      const uid = Number(seg[2]); const u = db.users.find((x) => x.id === uid);
+      if (seg[3] === "reset-authenticator") { u.totp_enrolled = false; return enrol(u); }
+      if (method === "DELETE") { db.users = db.users.filter((x) => x.id !== uid); return overview(); }
+      if ("display_name" in b) u.display_name = b.display_name; if ("family_id" in b) u.family_id = b.family_id; if ("is_admin" in b) u.is_admin = b.is_admin; if ("active" in b) u.active = b.active; if (b.unlock) u.locked = false;
+      return overview();
+    }
     if (path === "/preferences") { if (method === "PUT") Object.assign(db.prefs, b); return { ...db.prefs }; }
     if (path === "/tags") { const c = {}; db.recipes.forEach((r) => r.tags.forEach((t) => (c[t] = (c[t] || 0) + 1))); return Object.keys(c).sort((a, b) => c[b] - c[a] || a.localeCompare(b)); }
     if (path === "/recipes" && method === "GET") return db.recipes.map(stats).sort((a, b) => (b.favourite - a.favourite) || a.title.localeCompare(b.title));
     if (path === "/recipes" && method === "POST") return saveRecipe(b);
+    if (seg[0] === "recipes" && seg[2] === "copy") { const r = db.recipes.find((x) => x.id === id); return saveRecipe({ ...r, title: r.title + " (our version)" }); }
     if (path === "/recipes/import") {
       await wait(1200);
       if (b.text) return saveRecipe({ ...genRecipe("Pasted recipe"), tags: ["pasted"] });

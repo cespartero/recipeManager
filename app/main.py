@@ -1,17 +1,21 @@
 import json
+import logging
 import os
 from datetime import date, timedelta
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, db, importer, video
+from . import ai, auth, db, importer, video
 from . import ingredients as ing
+from .auth import family_id, me, require_admin
 
-VERSION = "1.0.0"
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+VERSION = "1.1.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -29,11 +33,14 @@ DEFAULT_PREFS = {
 }
 
 app = FastAPI(title="Meal Planner", version=VERSION)
+# Everything under /api except sign-in needs a signed-in user.
+api = APIRouter(prefix="/api", dependencies=[Depends(auth.require_user)])
 
 
 @app.on_event("startup")
 def startup():
     db.init()
+    auth.setup_code()  # prints the first-run code to the log on a fresh install
 
 
 @app.exception_handler(ai.AIError)
@@ -46,9 +53,11 @@ def import_error(_, e):
     return JSONResponse({"detail": str(e)}, status_code=422)
 
 
-def prefs() -> dict:
+def prefs(fid: int | None = None) -> dict:
+    fid = fid or family_id()
     p = dict(DEFAULT_PREFS)
-    p.update(db.get_setting("preferences", {}) or {})
+    row = db.one("SELECT preferences FROM families WHERE id = ?", (fid,))
+    p.update((row or {}).get("preferences") or {})
     return p
 
 
@@ -56,29 +65,103 @@ def today() -> str:
     return date.today().isoformat()
 
 
-# ---------------------------------------------------------------- status
+# ================================================================ public: status and sign-in
 
 @app.get("/api/status")
 def status():
-    return {"version": VERSION, "ai": ai.configured(), "model": ai.MODEL, "today": today(), "transcribe": video.TRANSCRIBE}
+    return {"version": VERSION, "ai": ai.configured(), "model": ai.MODEL, "today": today(),
+            "transcribe": video.TRANSCRIBE, "needs_setup": auth.needs_setup()}
 
 
-# ---------------------------------------------------------------- preferences
+class LoginIn(BaseModel):
+    username: str
+    code: str
 
-@app.get("/api/preferences")
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, request: Request, response: Response):
+    user = auth.verify(body.username, body.code)
+    auth.start_session(response, request, user["id"])
+    return _me_payload(user["id"])
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    auth.end_session(response, request)
+    return {"ok": True}
+
+
+class SetupStartIn(BaseModel):
+    setup_code: str
+    username: str
+    display_name: str
+    family_name: Optional[str] = None
+
+
+@app.post("/api/auth/setup")
+def setup_start(body: SetupStartIn):
+    """Fresh install: create the first admin (not active until they confirm a code)."""
+    if not auth.needs_setup():
+        raise HTTPException(409, "This app is already set up. Sign in instead.")
+    if not auth.check_setup_code(body.setup_code):
+        raise HTTPException(403, "That setup code isn't right. It's printed in the container's log.")
+    username = _clean_username(body.username)
+    # start over if a previous attempt was abandoned before confirming
+    db.execute("DELETE FROM users WHERE is_admin = 1 AND totp_enrolled = 0")
+    if db.one("SELECT id FROM users WHERE username = ?", (username,)):
+        raise HTTPException(409, "That username is taken.")
+    fid = None
+    if body.family_name and body.family_name.strip():
+        fid = db.execute("INSERT INTO families(name, created_at) VALUES(?, ?)", (body.family_name.strip(), db.now()))
+    uid = db.execute(
+        "INSERT INTO users(username, display_name, family_id, is_admin, active, totp_secret, created_at) VALUES(?,?,?,?,?,?,?)",
+        (username, body.display_name.strip() or username, fid, 1, 1, auth.new_secret(), db.now()))
+    return auth.enrolment(db.one("SELECT * FROM users WHERE id = ?", (uid,)))
+
+
+class SetupConfirmIn(BaseModel):
+    setup_code: str
+    username: str
+    code: str
+
+
+@app.post("/api/auth/setup/confirm")
+def setup_confirm(body: SetupConfirmIn, request: Request, response: Response):
+    if not auth.check_setup_code(body.setup_code):
+        raise HTTPException(403, "That setup code isn't right.")
+    user = auth.verify(body.username, body.code)
+    auth.start_session(response, request, user["id"])
+    log = logging.getLogger("mealplanner.auth")
+    log.info("Setup complete: %s is the app admin.", user["username"])
+    return _me_payload(user["id"])
+
+
+def _me_payload(uid: int) -> dict:
+    u = db.one(auth.USER_SELECT + " WHERE u.id = ?", (uid,))
+    return {"user": u}
+
+
+@api.get("/auth/me")
+def whoami():
+    return _me_payload(me()["id"])
+
+
+# ================================================================ preferences (per family)
+
+@api.get("/preferences")
 def get_prefs():
     return prefs()
 
 
-@app.put("/api/preferences")
+@api.put("/preferences")
 def put_prefs(body: dict):
     p = prefs()
     p.update({k: v for k, v in body.items() if k in DEFAULT_PREFS})
-    db.set_setting("preferences", p)
+    db.execute("UPDATE families SET preferences = ? WHERE id = ?", (json.dumps(p), family_id()))
     return p
 
 
-# ---------------------------------------------------------------- recipes
+# ================================================================ recipes (shared library, per-family ratings)
 
 class RecipeIn(BaseModel):
     title: str
@@ -97,18 +180,30 @@ class RecipeIn(BaseModel):
     favourite: bool = False
 
 
+SHARED_FIELDS = ["title", "source_url", "image_url", "description", "servings", "prep_mins", "cook_mins",
+                 "total_mins", "ingredients", "instructions", "tags"]
+FAMILY_FIELDS = ["rating", "favourite", "notes"]
+
 RECIPE_STATS = """
-SELECT r.*,
-  (SELECT COUNT(*) FROM plan_entries p WHERE p.recipe_id = r.id AND p.date <= :today AND p.status != 'skipped') AS times_cooked,
-  (SELECT MAX(p.date) FROM plan_entries p WHERE p.recipe_id = r.id AND p.date <= :today AND p.status != 'skipped') AS last_cooked,
-  (SELECT MIN(p.date) FROM plan_entries p WHERE p.recipe_id = r.id AND p.date > :today) AS next_planned
+SELECT r.*, rf.rating, COALESCE(rf.favourite, 0) AS favourite, rf.notes,
+  af.name AS added_by_family,
+  (r.family_id = :fid OR :admin) AS can_edit,
+  (SELECT COUNT(*) FROM plan_entries p WHERE p.recipe_id = r.id AND p.family_id = :fid AND p.date <= :today AND p.status != 'skipped') AS times_cooked,
+  (SELECT MAX(p.date) FROM plan_entries p WHERE p.recipe_id = r.id AND p.family_id = :fid AND p.date <= :today AND p.status != 'skipped') AS last_cooked,
+  (SELECT MIN(p.date) FROM plan_entries p WHERE p.recipe_id = r.id AND p.family_id = :fid AND p.date > :today) AS next_planned
 FROM recipes r
+LEFT JOIN recipe_family rf ON rf.recipe_id = r.id AND rf.family_id = :fid
+LEFT JOIN families af ON af.id = r.family_id
 """
 
 
-@app.get("/api/recipes")
+def _stats_params(**extra) -> dict:
+    return {"today": today(), "fid": family_id(), "admin": 1 if me()["is_admin"] else 0, **extra}
+
+
+@api.get("/recipes")
 def list_recipes(q: str = "", tag: str = ""):
-    rows = db.all_rows(RECIPE_STATS + " ORDER BY r.favourite DESC, lower(r.title)", {"today": today()})
+    rows = db.all_rows(RECIPE_STATS + " ORDER BY favourite DESC, lower(r.title)", _stats_params())
     if q:
         ql = q.lower()
         rows = [r for r in rows if ql in r["title"].lower() or any(ql in t for t in r["tags"]) or any(ql in i.lower() for i in r["ingredients"])]
@@ -119,7 +214,7 @@ def list_recipes(q: str = "", tag: str = ""):
     return rows
 
 
-@app.get("/api/tags")
+@api.get("/tags")
 def tags():
     counts = {}
     for r in db.all_rows("SELECT tags FROM recipes"):
@@ -128,53 +223,89 @@ def tags():
     return sorted(counts, key=lambda t: (-counts[t], t))
 
 
-@app.get("/api/recipes/{rid}")
+@api.get("/recipes/{rid}")
 def get_recipe(rid: int):
-    r = db.one(RECIPE_STATS + " WHERE r.id = :id", {"today": today(), "id": rid})
+    r = db.one(RECIPE_STATS + " WHERE r.id = :id", _stats_params(id=rid))
     if not r:
         raise HTTPException(404, "Recipe not found")
     return r
 
 
+def _save_family_view(rid: int, body: dict):
+    """Rating, favourite and notes belong to the signed-in family only."""
+    fid = family_id()
+    cur = db.one("SELECT * FROM recipe_family WHERE recipe_id = ? AND family_id = ?", (rid, fid)) or {}
+    vals = {k: (body[k] if k in body else cur.get(k)) for k in FAMILY_FIELDS}
+    db.execute(
+        "INSERT INTO recipe_family(recipe_id, family_id, rating, favourite, notes) VALUES(?,?,?,?,?) "
+        "ON CONFLICT(recipe_id, family_id) DO UPDATE SET rating = excluded.rating, favourite = excluded.favourite, notes = excluded.notes",
+        (rid, fid, vals["rating"], 1 if vals["favourite"] else 0, vals["notes"]))
+
+
+def _can_edit(rid: int) -> dict:
+    r = db.one("SELECT id, family_id FROM recipes WHERE id = ?", (rid,))
+    if not r:
+        raise HTTPException(404, "Recipe not found")
+    if not (me()["is_admin"] or r["family_id"] == me()["family_id"]):
+        raise HTTPException(403, "This recipe was added by another family. Save a copy to make your own changes.")
+    return r
+
+
 def _save_recipe(body: dict, rid: int | None = None) -> dict:
-    fields = list(RecipeIn.model_fields)
-    data = {k: db.enc(body.get(k)) for k in fields}
+    data = {k: db.enc(body.get(k)) for k in SHARED_FIELDS}
     data["tags"] = db.enc([t.strip().lower() for t in (body.get("tags") or []) if t and t.strip()])
-    data["favourite"] = 1 if body.get("favourite") else 0
     if not data.get("total_mins") and (body.get("prep_mins") or body.get("cook_mins")):
         data["total_mins"] = (body.get("prep_mins") or 0) + (body.get("cook_mins") or 0)
     data["updated_at"] = db.now()
     if rid is None:
-        data["created_at"] = db.now()
+        data.update(created_at=db.now(), family_id=me()["family_id"], created_by=me()["id"])
         cols = ",".join(data)
         rid = db.execute(f"INSERT INTO recipes({cols}) VALUES({','.join('?' * len(data))})", tuple(data.values()))
     else:
-        if not db.one("SELECT id FROM recipes WHERE id = ?", (rid,)):
-            raise HTTPException(404, "Recipe not found")
+        _can_edit(rid)
         db.execute(f"UPDATE recipes SET {','.join(k + '=?' for k in data)} WHERE id = ?", (*data.values(), rid))
         db.execute("UPDATE plan_entries SET title = ? WHERE recipe_id = ?", (body["title"], rid))
+    if me()["family_id"] and any(body.get(k) for k in FAMILY_FIELDS):
+        _save_family_view(rid, body)
     return get_recipe(rid)
 
 
-@app.post("/api/recipes")
+@api.post("/recipes")
 def create_recipe(body: RecipeIn):
+    family_id()
     return _save_recipe(body.model_dump())
 
 
-@app.put("/api/recipes/{rid}")
+@api.put("/recipes/{rid}")
 def update_recipe(rid: int, body: RecipeIn):
     return _save_recipe(body.model_dump(), rid)
 
 
-@app.patch("/api/recipes/{rid}")
+@api.patch("/recipes/{rid}")
 def patch_recipe(rid: int, body: dict):
+    """Rating, favourite and notes can be changed by any family; the recipe itself only by its owners."""
+    get_recipe(rid)
+    family_part = {k: v for k, v in body.items() if k in FAMILY_FIELDS}
+    shared_part = {k: v for k, v in body.items() if k in SHARED_FIELDS}
+    if family_part:
+        _save_family_view(rid, family_part)
+    if shared_part:
+        r = get_recipe(rid)
+        r.update(shared_part)
+        _save_recipe(r, rid)
+    return get_recipe(rid)
+
+
+@api.post("/recipes/{rid}/copy")
+def copy_recipe(rid: int):
     r = get_recipe(rid)
-    r.update({k: v for k, v in body.items() if k in RecipeIn.model_fields})
-    return _save_recipe(r, rid)
+    r["title"] = f"{r['title']} (our version)"
+    return _save_recipe({k: r.get(k) for k in SHARED_FIELDS})
 
 
-@app.delete("/api/recipes/{rid}")
+@api.delete("/recipes/{rid}")
 def delete_recipe(rid: int):
+    _can_edit(rid)
     db.execute("DELETE FROM recipes WHERE id = ?", (rid,))
     return {"ok": True}
 
@@ -185,8 +316,9 @@ class ImportIn(BaseModel):
     save: bool = True
 
 
-@app.post("/api/recipes/import")
+@api.post("/recipes/import")
 def import_recipe(body: ImportIn):
+    family_id()
     if body.url:
         url = body.url.strip()
         existing = db.one("SELECT id FROM recipes WHERE source_url = ?", (url,))
@@ -214,17 +346,18 @@ class GenerateIn(BaseModel):
     plan_entry_id: Optional[int] = None
 
 
-@app.post("/api/ai/generate-recipe")
+@api.post("/ai/generate-recipe")
 def generate_recipe(body: GenerateIn):
     data = ai.generate_recipe(body.title, body.description or "", prefs())
     data["tags"] = list(dict.fromkeys((data.get("tags") or []) + ["ai"]))
     r = _save_recipe(data)
     if body.plan_entry_id:
-        db.execute("UPDATE plan_entries SET recipe_id = ?, title = ? WHERE id = ?", (r["id"], r["title"], body.plan_entry_id))
+        db.execute("UPDATE plan_entries SET recipe_id = ?, title = ? WHERE id = ? AND family_id = ?",
+                   (r["id"], r["title"], body.plan_entry_id, family_id()))
     return r
 
 
-# ---------------------------------------------------------------- plan
+# ================================================================ plan (per family)
 
 PLAN_SELECT = """
 SELECT p.*, r.image_url, r.total_mins, r.servings AS recipe_servings, r.tags AS tags
@@ -232,9 +365,10 @@ FROM plan_entries p LEFT JOIN recipes r ON r.id = p.recipe_id
 """
 
 
-@app.get("/api/plan")
+@api.get("/plan")
 def get_plan(start: str, end: str):
-    return db.all_rows(PLAN_SELECT + " WHERE p.date BETWEEN ? AND ? ORDER BY p.date, p.meal, p.position, p.id", (start, end))
+    return db.all_rows(PLAN_SELECT + " WHERE p.family_id = ? AND p.date BETWEEN ? AND ? ORDER BY p.date, p.meal, p.position, p.id",
+                       (family_id(), start, end))
 
 
 class PlanIn(BaseModel):
@@ -247,18 +381,19 @@ class PlanIn(BaseModel):
 
 
 def _next_pos(d: str, meal: str) -> int:
-    r = db.one("SELECT COALESCE(MAX(position), -1) + 1 AS n FROM plan_entries WHERE date = ? AND meal = ?", (d, meal))
+    r = db.one("SELECT COALESCE(MAX(position), -1) + 1 AS n FROM plan_entries WHERE family_id = ? AND date = ? AND meal = ?",
+               (family_id(), d, meal))
     return r["n"]
 
 
 def _entry(eid: int) -> dict:
-    e = db.one(PLAN_SELECT + " WHERE p.id = ?", (eid,))
+    e = db.one(PLAN_SELECT + " WHERE p.id = ? AND p.family_id = ?", (eid, family_id()))
     if not e:
         raise HTTPException(404, "Plan entry not found")
     return e
 
 
-@app.post("/api/plan")
+@api.post("/plan")
 def add_plan(body: PlanIn):
     title = body.title
     if body.recipe_id:
@@ -269,13 +404,13 @@ def add_plan(body: PlanIn):
     if not title:
         raise HTTPException(400, "Need a recipe or a title")
     eid = db.execute(
-        "INSERT INTO plan_entries(date, meal, position, recipe_id, title, servings, notes, created_at) VALUES(?,?,?,?,?,?,?,?)",
-        (body.date, body.meal, _next_pos(body.date, body.meal), body.recipe_id, title, body.servings, body.notes, db.now()),
+        "INSERT INTO plan_entries(family_id, date, meal, position, recipe_id, title, servings, notes, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        (family_id(), body.date, body.meal, _next_pos(body.date, body.meal), body.recipe_id, title, body.servings, body.notes, db.now()),
     )
     return _entry(eid)
 
 
-@app.patch("/api/plan/{eid}")
+@api.patch("/plan/{eid}")
 def patch_plan(eid: int, body: dict):
     _entry(eid)
     allowed = {"title", "servings", "notes", "status", "rating", "recipe_id", "date", "meal"}
@@ -284,17 +419,20 @@ def patch_plan(eid: int, body: dict):
         r = db.one("SELECT title FROM recipes WHERE id = ?", (upd["recipe_id"],))
         upd["title"] = r["title"] if r else upd.get("title")
     if upd:
-        db.execute(f"UPDATE plan_entries SET {','.join(k + '=?' for k in upd)} WHERE id = ?", (*upd.values(), eid))
+        db.execute(f"UPDATE plan_entries SET {','.join(k + '=?' for k in upd)} WHERE id = ? AND family_id = ?",
+                   (*upd.values(), eid, family_id()))
     e = _entry(eid)
-    # a rating on a cooked meal also nudges the recipe's own rating if it has none
+    # rating a cooked meal also gives the recipe this family's rating, if it has none yet
     if body.get("rating") and e["recipe_id"]:
-        db.execute("UPDATE recipes SET rating = COALESCE(rating, ?) WHERE id = ?", (body["rating"], e["recipe_id"]))
+        cur = db.one("SELECT rating FROM recipe_family WHERE recipe_id = ? AND family_id = ?", (e["recipe_id"], family_id()))
+        if not cur or not cur["rating"]:
+            _save_family_view(e["recipe_id"], {"rating": body["rating"]})
     return e
 
 
-@app.delete("/api/plan/{eid}")
+@api.delete("/plan/{eid}")
 def delete_plan(eid: int):
-    db.execute("DELETE FROM plan_entries WHERE id = ?", (eid,))
+    db.execute("DELETE FROM plan_entries WHERE id = ? AND family_id = ?", (eid, family_id()))
     return {"ok": True}
 
 
@@ -305,20 +443,22 @@ class MoveIn(BaseModel):
     index: Optional[int] = None  # position within target slot; None = end
 
 
-@app.post("/api/plan/move")
+@api.post("/plan/move")
 def move_plan(body: MoveIn):
     e = _entry(body.id)
+    fid = family_id()
     with db.connect() as c:
         others = [r["id"] for r in c.execute(
-            "SELECT id FROM plan_entries WHERE date = ? AND meal = ? AND id != ? ORDER BY position, id",
-            (body.date, body.meal, body.id)).fetchall()]
+            "SELECT id FROM plan_entries WHERE family_id = ? AND date = ? AND meal = ? AND id != ? ORDER BY position, id",
+            (fid, body.date, body.meal, body.id)).fetchall()]
         idx = len(others) if body.index is None else max(0, min(body.index, len(others)))
         others.insert(idx, body.id)
         for pos, oid in enumerate(others):
-            c.execute("UPDATE plan_entries SET date = ?, meal = ?, position = ? WHERE id = ?", (body.date, body.meal, pos, oid))
-        # close the gap in the old slot
+            c.execute("UPDATE plan_entries SET date = ?, meal = ?, position = ? WHERE id = ? AND family_id = ?",
+                      (body.date, body.meal, pos, oid, fid))
         if (e["date"], e["meal"]) != (body.date, body.meal):
-            old = c.execute("SELECT id FROM plan_entries WHERE date = ? AND meal = ? ORDER BY position, id", (e["date"], e["meal"])).fetchall()
+            old = c.execute("SELECT id FROM plan_entries WHERE family_id = ? AND date = ? AND meal = ? ORDER BY position, id",
+                            (fid, e["date"], e["meal"])).fetchall()
             for pos, r in enumerate(old):
                 c.execute("UPDATE plan_entries SET position = ? WHERE id = ?", (pos, r["id"]))
     return _entry(body.id)
@@ -329,7 +469,7 @@ class SwapIn(BaseModel):
     b: int
 
 
-@app.post("/api/plan/swap")
+@api.post("/plan/swap")
 def swap_plan(body: SwapIn):
     a, b = _entry(body.a), _entry(body.b)
     with db.connect() as c:
@@ -343,12 +483,13 @@ class SwapDaysIn(BaseModel):
     b: str
 
 
-@app.post("/api/plan/swap-days")
+@api.post("/plan/swap-days")
 def swap_days(body: SwapDaysIn):
+    fid = family_id()
     with db.connect() as c:
-        c.execute("UPDATE plan_entries SET date = '__tmp__' WHERE date = ?", (body.a,))
-        c.execute("UPDATE plan_entries SET date = ? WHERE date = ?", (body.a, body.b))
-        c.execute("UPDATE plan_entries SET date = ? WHERE date = '__tmp__'", (body.b,))
+        c.execute("UPDATE plan_entries SET date = '__tmp__' WHERE family_id = ? AND date = ?", (fid, body.a))
+        c.execute("UPDATE plan_entries SET date = ? WHERE family_id = ? AND date = ?", (body.a, fid, body.b))
+        c.execute("UPDATE plan_entries SET date = ? WHERE family_id = ? AND date = '__tmp__'", (body.b, fid))
     return {"ok": True}
 
 
@@ -357,28 +498,30 @@ class CopyWeekIn(BaseModel):
     to_start: str
 
 
-@app.post("/api/plan/copy-week")
+@api.post("/plan/copy-week")
 def copy_week(body: CopyWeekIn):
+    fid = family_id()
     f = date.fromisoformat(body.from_start)
     t = date.fromisoformat(body.to_start)
-    rows = db.all_rows("SELECT * FROM plan_entries WHERE date BETWEEN ? AND ?", (f.isoformat(), (f + timedelta(days=6)).isoformat()))
+    rows = db.all_rows("SELECT * FROM plan_entries WHERE family_id = ? AND date BETWEEN ? AND ?",
+                       (fid, f.isoformat(), (f + timedelta(days=6)).isoformat()))
     for r in rows:
         nd = (t + (date.fromisoformat(r["date"]) - f)).isoformat()
         db.execute(
-            "INSERT INTO plan_entries(date, meal, position, recipe_id, title, servings, notes, created_at) VALUES(?,?,?,?,?,?,?,?)",
-            (nd, r["meal"], _next_pos(nd, r["meal"]), r["recipe_id"], r["title"], r["servings"], r["notes"], db.now()),
+            "INSERT INTO plan_entries(family_id, date, meal, position, recipe_id, title, servings, notes, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (fid, nd, r["meal"], _next_pos(nd, r["meal"]), r["recipe_id"], r["title"], r["servings"], r["notes"], db.now()),
         )
     return {"copied": len(rows)}
 
 
-@app.get("/api/history")
+@api.get("/history")
 def history(limit: int = 60):
     return db.all_rows(
         "SELECT p.date, p.meal, p.title, p.recipe_id, p.rating, p.status FROM plan_entries p "
-        "WHERE p.date <= ? ORDER BY p.date DESC, p.id DESC LIMIT ?", (today(), limit))
+        "WHERE p.family_id = ? AND p.date <= ? ORDER BY p.date DESC, p.id DESC LIMIT ?", (family_id(), today(), limit))
 
 
-# ---------------------------------------------------------------- AI suggestions
+# ================================================================ AI suggestions
 
 class SuggestIn(BaseModel):
     start: str
@@ -386,11 +529,11 @@ class SuggestIn(BaseModel):
     meals: Optional[list[str]] = None
     prompt: str = ""
     mode: str = "mix"  # mix | library | new
-    replace_ids: list[int] = []  # plan entries to suggest replacements for
-    options: int = 1  # alternatives per slot
+    replace_ids: list[int] = []
+    options: int = 1
 
 
-@app.post("/api/ai/suggest")
+@api.post("/ai/suggest")
 def suggest(body: SuggestIn):
     p = prefs()
     meals = body.meals or p["meals"]
@@ -427,13 +570,14 @@ def suggest(body: SuggestIn):
     return {"suggestions": clean, "summary": out.get("summary", "")}
 
 
-# ---------------------------------------------------------------- shopping list
+# ================================================================ shopping list (per family)
 
 def _staples() -> list[str]:
     return [ing.make_key(s) for s in prefs().get("staples", "").split(",") if s.strip()]
 
 
 def _add_lines(lines: list[str], factor: float, source: str | None, skip_staples=True) -> dict:
+    fid = family_id()
     staples = _staples() if skip_staples else []
     added, merged, skipped = 0, 0, []
     with db.connect() as c:
@@ -447,8 +591,8 @@ def _add_lines(lines: list[str], factor: float, source: str | None, skip_staples
             qty = ing.scale(p["qty"], factor)
             unit = p["unit"]
             row = c.execute(
-                "SELECT * FROM shopping_items WHERE key = ? AND checked = 0 AND COALESCE(unit,'') = ? ORDER BY id LIMIT 1",
-                (p["key"], unit or "")).fetchone()
+                "SELECT * FROM shopping_items WHERE family_id = ? AND key = ? AND checked = 0 AND COALESCE(unit,'') = ? ORDER BY id LIMIT 1",
+                (fid, p["key"], unit or "")).fetchone()
             if row and (row["qty"] is None) == (qty is None):
                 srcs = json.loads(row["sources"])
                 if source and source not in srcs:
@@ -458,14 +602,14 @@ def _add_lines(lines: list[str], factor: float, source: str | None, skip_staples
                 merged += 1
             else:
                 c.execute(
-                    "INSERT INTO shopping_items(name, key, qty, unit, category, sources, created_at) VALUES(?,?,?,?,?,?,?)",
-                    (p["name"], p["key"], qty, unit, ing.categorise(p["name"]), json.dumps([source] if source else []), db.now()))
+                    "INSERT INTO shopping_items(family_id, name, key, qty, unit, category, sources, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (fid, p["name"], p["key"], qty, unit, ing.categorise(p["name"]), json.dumps([source] if source else []), db.now()))
                 added += 1
     return {"added": added, "merged": merged, "skipped": skipped}
 
 
 def _shop_rows():
-    rows = db.all_rows("SELECT * FROM shopping_items ORDER BY checked, category, lower(name)")
+    rows = db.all_rows("SELECT * FROM shopping_items WHERE family_id = ?", (family_id(),))
     for r in rows:
         r["text"] = ing.display(r["qty"], r["unit"], r["name"])
     order = {c: i for i, c in enumerate(ing.CATEGORY_ORDER)}
@@ -473,7 +617,7 @@ def _shop_rows():
     return rows
 
 
-@app.get("/api/shopping")
+@api.get("/shopping")
 def shopping():
     return {"items": _shop_rows(), "categories": ing.CATEGORY_ORDER}
 
@@ -482,7 +626,7 @@ class ItemIn(BaseModel):
     text: str
 
 
-@app.post("/api/shopping/item")
+@api.post("/shopping/item")
 def add_item(body: ItemIn):
     res = _add_lines([body.text], 1, None, skip_staples=False)
     return {**res, **shopping()}
@@ -502,7 +646,7 @@ def _recipe_to_list(rid: int, servings: int | None, lines: list[str] | None = No
     return _add_lines(lines if lines is not None else r["ingredients"], factor, r["title"])
 
 
-@app.post("/api/shopping/from-recipe")
+@api.post("/shopping/from-recipe")
 def from_recipe(body: FromRecipeIn):
     res = _recipe_to_list(body.recipe_id, body.servings, body.lines)
     return {**res, **shopping()}
@@ -514,12 +658,13 @@ class FromPlanIn(BaseModel):
     ids: Optional[list[int]] = None
 
 
-@app.post("/api/shopping/from-plan")
+@api.post("/shopping/from-plan")
 def from_plan(body: FromPlanIn):
     entries = [e for e in get_plan(body.start, body.end) if e["recipe_id"] and (body.ids is None or e["id"] in body.ids)]
     total = {"added": 0, "merged": 0, "skipped": [], "recipes": 0}
+    hh = prefs().get("household_size")
     for e in entries:
-        res = _recipe_to_list(e["recipe_id"], e["servings"] or prefs().get("household_size"))
+        res = _recipe_to_list(e["recipe_id"], e["servings"] or hh)
         total["added"] += res["added"]
         total["merged"] += res["merged"]
         total["skipped"] += res["skipped"]
@@ -528,35 +673,38 @@ def from_plan(body: FromPlanIn):
     return {**total, **shopping()}
 
 
-@app.patch("/api/shopping/{iid}")
+@api.patch("/shopping/{iid}")
 def patch_item(iid: int, body: dict):
+    fid = family_id()
     if "text" in body:
         p = ing.parse(body["text"])
-        db.execute("UPDATE shopping_items SET name=?, key=?, qty=?, unit=? WHERE id=?", (p["name"], p["key"], p["qty"], p["unit"], iid))
+        db.execute("UPDATE shopping_items SET name=?, key=?, qty=?, unit=? WHERE id=? AND family_id=?",
+                   (p["name"], p["key"], p["qty"], p["unit"], iid, fid))
     if "checked" in body:
-        db.execute("UPDATE shopping_items SET checked = ? WHERE id = ?", (1 if body["checked"] else 0, iid))
+        db.execute("UPDATE shopping_items SET checked = ? WHERE id = ? AND family_id = ?", (1 if body["checked"] else 0, iid, fid))
     if "category" in body:
-        db.execute("UPDATE shopping_items SET category = ? WHERE id = ?", (body["category"], iid))
+        db.execute("UPDATE shopping_items SET category = ? WHERE id = ? AND family_id = ?", (body["category"], iid, fid))
     return shopping()
 
 
-@app.delete("/api/shopping/{iid}")
+@api.delete("/shopping/{iid}")
 def delete_item(iid: int):
-    db.execute("DELETE FROM shopping_items WHERE id = ?", (iid,))
+    db.execute("DELETE FROM shopping_items WHERE id = ? AND family_id = ?", (iid, family_id()))
     return shopping()
 
 
-@app.post("/api/shopping/clear")
+@api.post("/shopping/clear")
 def clear_items(body: dict):
     if body.get("all"):
-        db.execute("DELETE FROM shopping_items")
+        db.execute("DELETE FROM shopping_items WHERE family_id = ?", (family_id(),))
     else:
-        db.execute("DELETE FROM shopping_items WHERE checked = 1")
+        db.execute("DELETE FROM shopping_items WHERE family_id = ? AND checked = 1", (family_id(),))
     return shopping()
 
 
-@app.post("/api/shopping/ai-tidy")
+@api.post("/shopping/ai-tidy")
 def tidy():
+    fid = family_id()
     rows = [r for r in _shop_rows() if not r["checked"]]
     if not rows:
         return shopping()
@@ -571,31 +719,177 @@ def tidy():
             seen.update(ids)
             p = ing.parse(item["text"])
             srcs = list(dict.fromkeys(s for i in ids for s in by_id[i]["sources"]))
-            c.execute("UPDATE shopping_items SET name=?, key=?, qty=?, unit=?, category=?, sources=? WHERE id=?",
-                      (p["name"], p["key"], p["qty"], p["unit"], item.get("category", "Other"), json.dumps(srcs), ids[0]))
+            c.execute("UPDATE shopping_items SET name=?, key=?, qty=?, unit=?, category=?, sources=? WHERE id=? AND family_id=?",
+                      (p["name"], p["key"], p["qty"], p["unit"], item.get("category", "Other"), json.dumps(srcs), ids[0], fid))
             for extra in ids[1:]:
-                c.execute("DELETE FROM shopping_items WHERE id = ?", (extra,))
+                c.execute("DELETE FROM shopping_items WHERE id = ? AND family_id = ?", (extra, fid))
     return shopping()
 
 
-# ---------------------------------------------------------------- backup
+# ================================================================ admin: families and users
 
-@app.get("/api/export")
+def _clean_username(u: str) -> str:
+    u = (u or "").strip().lower()
+    if not (2 <= len(u) <= 40) or not all(ch.isalnum() or ch in "._-" for ch in u):
+        raise HTTPException(400, "Usernames are 2–40 letters or numbers (dots, dashes and underscores are fine).")
+    return u
+
+
+ADMIN_USERS = """
+SELECT u.id, u.username, u.display_name, u.family_id, f.name AS family_name, u.is_admin, u.active,
+       u.totp_enrolled, u.last_login, u.created_at, (u.locked_until > :now) AS locked
+FROM users u LEFT JOIN families f ON f.id = u.family_id
+"""
+
+
+@api.get("/admin/overview")
+def admin_overview():
+    require_admin()
+    families = db.all_rows(
+        "SELECT f.id, f.name, f.created_at, "
+        "(SELECT COUNT(*) FROM users u WHERE u.family_id = f.id) AS members, "
+        "(SELECT COUNT(*) FROM recipes r WHERE r.family_id = f.id) AS recipes, "
+        "(SELECT MAX(date) FROM plan_entries p WHERE p.family_id = f.id) AS last_planned "
+        "FROM families f ORDER BY lower(f.name)")
+    users = db.all_rows(ADMIN_USERS + " ORDER BY lower(u.display_name)", {"now": db.now()})
+    return {"families": families, "users": users}
+
+
+class FamilyIn(BaseModel):
+    name: str
+
+
+@api.post("/admin/families")
+def create_family(body: FamilyIn):
+    require_admin()
+    if not body.name.strip():
+        raise HTTPException(400, "Give the family a name.")
+    fid = db.execute("INSERT INTO families(name, created_at) VALUES(?, ?)", (body.name.strip(), db.now()))
+    return db.one("SELECT id, name FROM families WHERE id = ?", (fid,))
+
+
+@api.patch("/admin/families/{fid}")
+def rename_family(fid: int, body: FamilyIn):
+    require_admin()
+    db.execute("UPDATE families SET name = ? WHERE id = ?", (body.name.strip(), fid))
+    return {"ok": True}
+
+
+@api.delete("/admin/families/{fid}")
+def delete_family(fid: int):
+    """Deletes the family's plan, list and preferences. Its recipes stay in the shared library; members stay, without a family."""
+    require_admin()
+    db.execute("DELETE FROM families WHERE id = ?", (fid,))
+    return {"ok": True}
+
+
+class UserIn(BaseModel):
+    username: str
+    display_name: str
+    family_id: Optional[int] = None
+    is_admin: bool = False
+
+
+@api.post("/admin/users")
+def create_user(body: UserIn):
+    require_admin()
+    username = _clean_username(body.username)
+    if db.one("SELECT id FROM users WHERE username = ?", (username,)):
+        raise HTTPException(409, "That username is taken.")
+    if body.family_id and not db.one("SELECT id FROM families WHERE id = ?", (body.family_id,)):
+        raise HTTPException(404, "Family not found")
+    uid = db.execute(
+        "INSERT INTO users(username, display_name, family_id, is_admin, totp_secret, created_at) VALUES(?,?,?,?,?,?)",
+        (username, body.display_name.strip() or username, body.family_id, 1 if body.is_admin else 0, auth.new_secret(), db.now()))
+    return auth.enrolment(db.one("SELECT * FROM users WHERE id = ?", (uid,)))
+
+
+def _admins_left_without(uid: int) -> int:
+    return db.one("SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND active = 1 AND id != ?", (uid,))["n"]
+
+
+@api.patch("/admin/users/{uid}")
+def update_user(uid: int, body: dict):
+    require_admin()
+    u = db.one("SELECT * FROM users WHERE id = ?", (uid,))
+    if not u:
+        raise HTTPException(404, "User not found")
+    if (body.get("is_admin") is False or body.get("active") is False) and u["is_admin"] and not _admins_left_without(uid):
+        raise HTTPException(409, "There must always be at least one active admin.")
+    upd = {}
+    if "display_name" in body:
+        upd["display_name"] = body["display_name"].strip() or u["username"]
+    if "family_id" in body:
+        upd["family_id"] = body["family_id"] or None
+    if "is_admin" in body:
+        upd["is_admin"] = 1 if body["is_admin"] else 0
+    if "active" in body:
+        upd["active"] = 1 if body["active"] else 0
+        if not body["active"]:
+            auth.end_all_sessions(uid)
+    if body.get("unlock"):
+        upd.update(failed_attempts=0, locked_until=None)
+    if upd:
+        db.execute(f"UPDATE users SET {','.join(k + '=?' for k in upd)} WHERE id = ?", (*upd.values(), uid))
+    return admin_overview()
+
+
+@api.post("/admin/users/{uid}/reset-authenticator")
+def reset_authenticator(uid: int):
+    """New secret (the old authenticator entry stops working) and sign the user out everywhere."""
+    require_admin()
+    if not db.one("SELECT id FROM users WHERE id = ?", (uid,)):
+        raise HTTPException(404, "User not found")
+    db.execute("UPDATE users SET totp_secret = ?, totp_enrolled = 0, last_step = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
+               (auth.new_secret(), uid))
+    auth.end_all_sessions(uid)
+    return auth.enrolment(db.one("SELECT * FROM users WHERE id = ?", (uid,)))
+
+
+@api.delete("/admin/users/{uid}")
+def delete_user(uid: int):
+    require_admin()
+    if uid == me()["id"]:
+        raise HTTPException(409, "You can't delete your own account.")
+    u = db.one("SELECT is_admin FROM users WHERE id = ?", (uid,))
+    if u and u["is_admin"] and not _admins_left_without(uid):
+        raise HTTPException(409, "There must always be at least one active admin.")
+    db.execute("DELETE FROM users WHERE id = ?", (uid,))
+    return admin_overview()
+
+
+# ================================================================ backup
+
+@api.get("/export")
 def export():
-    return JSONResponse(
-        {
-            "version": VERSION,
-            "exported": db.now(),
-            "preferences": prefs(),
+    """A family's own data, plus the recipes it added. The admin gets everything."""
+    if me()["is_admin"]:
+        payload = {
+            "scope": "everything",
+            "families": db.all_rows("SELECT * FROM families"),
             "recipes": db.all_rows("SELECT * FROM recipes"),
+            "recipe_family": db.all_rows("SELECT * FROM recipe_family"),
             "plan": db.all_rows("SELECT * FROM plan_entries"),
             "shopping": db.all_rows("SELECT * FROM shopping_items"),
-        },
-        headers={"Content-Disposition": f'attachment; filename="mealplanner-backup-{today()}.json"'},
-    )
+        }
+    else:
+        fid = family_id()
+        payload = {
+            "scope": "family",
+            "preferences": prefs(),
+            "recipes": db.all_rows("SELECT * FROM recipes WHERE family_id = ?", (fid,)),
+            "recipe_family": db.all_rows("SELECT * FROM recipe_family WHERE family_id = ?", (fid,)),
+            "plan": db.all_rows("SELECT * FROM plan_entries WHERE family_id = ?", (fid,)),
+            "shopping": db.all_rows("SELECT * FROM shopping_items WHERE family_id = ?", (fid,)),
+        }
+    return JSONResponse({"version": VERSION, "exported": db.now(), **payload},
+                        headers={"Content-Disposition": f'attachment; filename="mealplanner-backup-{today()}.json"'})
 
 
-# ---------------------------------------------------------------- frontend
+app.include_router(api)
+
+
+# ================================================================ front end
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
