@@ -194,6 +194,7 @@ async function route() {
   if (!S.user) return;
   try {
     if (page === "admin") { await renderAdmin(); window.scrollTo(0, 0); return; }
+    if (page === "ai-access" && S.user.family_id) { await renderAiAccess(); window.scrollTo(0, 0); return; }
     if (!S.user.family_id) { noFamilyPage(); return; }
     if (page === "plan") await renderPlan(a);
     else if (page === "recipes") await renderRecipes();
@@ -1304,7 +1305,8 @@ $("#userBtn").addEventListener("click", () => {
     <p class="small muted" style="margin:0">Meal Planner version ${esc(S.status.version)}</p>
     <div class="actions">
       ${u.is_admin ? `<a class="btn" href="#/admin">${ic("users")} Families &amp; users</a>` : ""}
-      ${u.family_id ? `<a class="btn" href="#/settings">${ic("sliders")} Family settings</a>` : ""}
+      ${u.family_id ? `<a class="btn" href="#/settings">${ic("sliders")} Family settings</a>
+      <a class="btn" href="#/ai-access">${ic("link")} AI access (MCP)</a>` : ""}
       <button class="btn danger" id="signOut">${ic("undo")} Sign out</button>
     </div>`, (root) => {
     $$("a", root).forEach((a) => a.addEventListener("click", closeSheet));
@@ -1474,6 +1476,69 @@ function openUserSheet(u, families, reload) {
       try { await DEL(`/admin/users/${u.id}`); toast("User deleted"); reload(); } catch (x) { fail(x); }
     });
   });
+}
+
+/* ================================================================ AI access tokens (MCP) */
+const mcpUrl = () => S.mcpUrl || `${location.origin}/mcp`;
+async function renderAiAccess() {
+  const { tokens, mcp_url } = await GET("/tokens");
+  S.mcpUrl = mcp_url;
+  view.innerHTML = `
+  <div class="settings">
+    <h1 style="margin-bottom:4px">AI access</h1>
+    <p class="muted" style="margin:0 0 16px">Let an AI tool (n8n, Home Assistant, ChatGPT, Claude Desktop and others) use Meal Planner through MCP. It acts as you: it sees and changes ${esc(S.user.family_name)}'s plan, shopping list and preferences, and the shared recipe library.</p>
+    <section class="card">
+      <h2>Connection details</h2>
+      <label class="field"><span>MCP server URL</span><div class="row"><input type="text" readonly value="${esc(mcpUrl())}" id="mcpUrl" style="flex:1"><button class="btn small" data-copy="#mcpUrl">${ic("copy")} Copy</button></div>
+        <small>Transport: Streamable HTTP. Authentication: Bearer token (header <code>Authorization: Bearer &lt;token&gt;</code>).</small></label>
+    </section>
+    <section class="card">
+      <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Your tokens</h2><div class="spacer"></div><button class="btn small primary" id="newTok">${ic("plus")} New token</button></div>
+      ${tokens.length ? `<ul class="alist">${tokens.map((t) => `
+        <li><div class="ainfo"><b>${esc(t.name)}</b><span class="small muted">…${esc(t.hint)} · created ${ago(t.created_at.slice(0, 10))} · ${t.last_used ? `last used ${ago(t.last_used.slice(0, 10))}` : "never used"}</span></div>
+          <button class="btn small danger" data-revoke="${t.id}">${ic("trash")} Revoke</button></li>`).join("")}</ul>`
+        : `<p class="muted">No tokens yet. Make one for each AI tool, so you can revoke them separately.</p>`}
+    </section>
+    <section class="card">
+      <h2>What the AI can do</h2>
+      <p class="small" style="margin-top:0">See and change the meal plan (add, move, swap, remove, mark cooked, rate), search and read recipes, import recipes from links and videos, find recipes online, suggest meals, manage the shopping list, and read or change family preferences. It can't manage users or other families.</p>
+    </section>
+  </div>`;
+  $$("[data-copy]").forEach((b) => b.addEventListener("click", () => copyText($(b.dataset.copy).value)));
+  $$("[data-revoke]").forEach((b) => b.addEventListener("click", async () => {
+    if (!(await askConfirm("Revoke this token? Any AI tool using it stops working straight away.", "Revoke"))) return;
+    try { await DEL(`/tokens/${b.dataset.revoke}`); toast("Token revoked"); renderAiAccess(); } catch (x) { fail(x); }
+  }));
+  $("#newTok").addEventListener("click", () => openSheet(`
+    <h2>New token</h2>
+    <form id="tokForm"><label class="field"><span>What's it for?</span><input type="text" id="tokName" required placeholder="e.g. n8n, Home Assistant" autofocus></label>
+    <button class="btn primary" type="submit">Create token</button></form>`, (root) => {
+    $("#tokForm", root).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try { showNewToken(await POST("/tokens", { name: $("#tokName", root).value })); } catch (x) { fail(x); }
+    });
+  }));
+}
+async function copyText(text, msg = "Copied") {
+  try { await navigator.clipboard.writeText(text); toast(msg); } catch { toast("Select the text and copy it"); }
+}
+function showNewToken(t) {
+  const url = t.mcp_url || mcpUrl();
+  const json = JSON.stringify({ mcpServers: { "meal-planner": { type: "http", url, headers: { Authorization: `Bearer ${t.token}` } } } }, null, 2);
+  openSheet(`
+    <h2>Token for ${esc(t.name)}</h2>
+    <div class="ai-note warnnote">${ic("ban")}<span>Copy it now: it's shown only once. Anyone with it can use Meal Planner as you, so keep it out of chats and screenshots.</span></div>
+    <label class="field"><span>Token</span><div class="row"><input type="text" readonly id="tokVal" value="${esc(t.token)}" style="flex:1;font-family:monospace"><button class="btn small primary" data-c="#tokVal">${ic("copy")} Copy</button></div></label>
+    <label class="field"><span>Server URL</span><div class="row"><input type="text" readonly id="tokUrl" value="${esc(url)}" style="flex:1"><button class="btn small" data-c="#tokUrl">${ic("copy")} Copy</button></div></label>
+    <details><summary>Setup examples</summary>
+      <p class="small"><b>n8n</b>: add an <b>MCP Client Tool</b> to your AI Agent. Endpoint: the URL above. Server Transport: <b>HTTP Streamable</b>. Authentication: <b>Bearer Auth</b>, with the token.</p>
+      <p class="small"><b>Clients configured with JSON</b> (Claude Desktop, Cursor, VS Code and others):</p>
+      <pre class="code" id="tokJson">${esc(json)}</pre><button class="btn small" data-c="#tokJson">${ic("copy")} Copy config</button>
+    </details>
+    <div class="row" style="margin-top:14px"><button class="btn" data-close>Done</button></div>`, (root) => {
+    $$("[data-c]", root).forEach((b) => b.addEventListener("click", () => { const el = $(b.dataset.c, root); copyText(el.value ?? el.textContent); }));
+  });
+  $("#sheetWrap").addEventListener("click", function done(e) { if (e.target.closest("[data-close]")) { $("#sheetWrap").removeEventListener("click", done); renderAiAccess(); } });
 }
 
 /* ================================================================ boot */

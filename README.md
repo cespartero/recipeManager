@@ -82,6 +82,38 @@ A typical short video takes 20–60 seconds to import. The recipe keeps a link b
 - **Instagram and Facebook** often refuse to share videos without a login. If those links fail, export your browser's cookies for those sites in Netscape format and put the file at `/data/cookies.txt` inside the container (for example `docker cp cookies.txt mealplanner:/data/cookies.txt`) (for example with a "Get cookies.txt" browser extension). Treat that file like a password.
 - **When a site changes and imports start failing**, run the "Build Docker image" workflow from the repo's Actions tab (or wait for the weekly rebuild), then redeploy (automatic if you set up the webhook) to pick up the latest yt-dlp.
 
+## Connect an AI tool (MCP)
+
+The app is an [MCP](https://modelcontextprotocol.io) server, so AI tools such as n8n, Home Assistant, ChatGPT, Claude Desktop, Cursor and VS Code can use it.
+
+- **URL:** `https://<your PUBLIC_URL>/mcp`
+- **Transport:** Streamable HTTP (plain JSON responses, no sessions). Protocol versions 2024-11-05 to 2025-11-25; newer clients fall back automatically.
+- **Authentication:** a personal access token, sent as `Authorization: Bearer mpat_…` (or `X-API-Key: mpat_…`).
+
+To get a token: your name (top right) → **AI access (MCP)** → **New token**. The token is shown once; make one per tool so you can revoke them separately. A token acts as you: the AI sees and changes your family's plan, shopping list and preferences, plus the shared recipe library. It can't manage users or see other families. Disabling or deleting a user, or revoking the token, cuts it off immediately.
+
+Tools: `get_today`, `get_meal_plan`, `add_meal`, `update_meal`, `move_meal`, `swap_meals`, `remove_meal`, `search_recipes`, `get_recipe`, `import_recipe`, `find_recipes_online`, `suggest_meals`, `get_shopping_list`, `add_to_shopping_list`, `add_recipe_to_shopping_list`, `add_plan_to_shopping_list`, `check_shopping_item`, `remove_shopping_item`, `clear_checked_items`, `get_preferences`, `update_preferences`, `get_meal_history`.
+
+`suggest_meals`, `find_recipes_online` and AI imports use your Anthropic key, so they count towards your Anthropic usage.
+
+**n8n:** add an **MCP Client Tool** to an AI Agent node. Endpoint: the URL above; Server Transport: **HTTP Streamable**; Authentication: **Bearer Auth** with the token.
+
+**Clients configured with JSON:**
+
+```json
+{
+  "mcpServers": {
+    "meal-planner": {
+      "type": "http",
+      "url": "https://meals.yourdomain/mcp",
+      "headers": { "Authorization": "Bearer mpat_..." }
+    }
+  }
+}
+```
+
+Your reverse proxy needs to pass the `Authorization` header through (most do by default). Requests from web pages on other sites are refused.
+
 ## Using it
 
 - **Plan**: switch between **Week** (Mon–Sun), **Next 7 days** (from today) and **Month**. Drag a meal to another day to move it, or onto another meal to swap them; on a phone, press and hold first. Tap a meal to move it, swap it, change it, rate it, or mark it cooked or skipped. In the month view on a phone, tap a day to see and change its meals. The ⋯ menu on a day swaps whole days, and the ⋯ menu at the top copies the previous 7 days.
@@ -104,7 +136,8 @@ DB_PATH=./data/dev.db uvicorn app.main:app --reload
 ```
 
 - `app/main.py`: the API (FastAPI); every plan, list and preference query is scoped to the signed-in user's family
-- `app/auth.py`: authenticator sign-in (TOTP), sessions, lockout, invite links and first-run setup
+- `app/auth.py`: authenticator sign-in (TOTP), sessions, lockout, invite links, personal access tokens and first-run setup
+- `app/mcp_server.py`: the MCP server (JSON-RPC over Streamable HTTP) and its tools
 - `app/ingredients.py`: ingredient parsing, scaling, merging and aisle categories
 - `app/importer.py`: recipe import from web pages (schema.org data via recipe-scrapers, with Claude as a fallback)
 - `app/video.py`: recipe import from video links (yt-dlp, captions or faster-whisper, ffmpeg frames, Claude)

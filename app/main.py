@@ -9,13 +9,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, auth, db, importer, video
+from . import ai, auth, db, importer, mcp_server, video
 from . import ingredients as ing
 from .auth import family_id, me, require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -934,6 +934,31 @@ def delete_user(uid: int):
     return admin_overview()
 
 
+# ================================================================ AI access tokens (MCP)
+
+@api.get("/tokens")
+def list_tokens(request: Request):
+    rows = db.all_rows("SELECT id, name, hint, created_at, last_used FROM api_tokens WHERE user_id = ? ORDER BY created_at DESC", (me()["id"],))
+    return {"tokens": rows, "mcp_url": f"{auth.base_url(request)}/mcp"}
+
+
+class TokenIn(BaseModel):
+    name: str
+
+
+@api.post("/tokens")
+def create_token(body: TokenIn, request: Request):
+    family_id()  # tokens act for a family member
+    t = auth.create_token(me()["id"], body.name)
+    return {**t, "name": body.name.strip() or "AI tool", "mcp_url": f"{auth.base_url(request)}/mcp"}
+
+
+@api.delete("/tokens/{tid}")
+def revoke_token(tid: int):
+    db.execute("DELETE FROM api_tokens WHERE id = ? AND user_id = ?", (tid, me()["id"]))
+    return {"ok": True}
+
+
 # ================================================================ backup
 
 @api.get("/export")
@@ -963,6 +988,64 @@ def export():
 
 
 app.include_router(api)
+
+
+# ================================================================ MCP endpoint for AI tools
+
+def _mcp_auth(request: Request) -> dict:
+    header = request.headers.get("authorization") or ""
+    token = header[7:] if header.lower().startswith("bearer ") else request.headers.get("x-api-key", "")
+    user = auth.user_from_token(token)
+    if not user:
+        raise HTTPException(401, "Use a personal access token from the app (your name → AI access) as 'Authorization: Bearer mpat_…'.",
+                            headers={"WWW-Authenticate": 'Bearer realm="meal-planner"'})
+    if not user["family_id"]:
+        raise HTTPException(403, "This account isn't in a family yet.")
+    return user
+
+
+def _origin_ok(request: Request) -> bool:
+    """Browsers send Origin; only allow our own site, to stop other web pages driving the API (DNS rebinding)."""
+    origin = request.headers.get("origin")
+    if not origin:
+        return True
+    host = origin.split("://", 1)[-1].split("/", 1)[0]
+    allowed = {request.headers.get("host", ""), auth.PUBLIC_URL.split("://", 1)[-1].split("/", 1)[0]}
+    return host in allowed
+
+
+@app.post("/mcp")
+async def mcp_endpoint(request: Request):
+    from starlette.concurrency import run_in_threadpool
+    if not _origin_ok(request):
+        return JSONResponse({"error": "Origin not allowed"}, status_code=403)
+    user = _mcp_auth(request)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(mcp_server._err(None, -32700, "Parse error"), status_code=400)
+    auth.set_current(user)  # copied into the worker thread with the rest of the context
+
+    def run():
+        if isinstance(body, list):
+            out = [r for r in (mcp_server.handle_message(m) for m in body) if r is not None]
+            return out or None
+        return mcp_server.handle_message(body)
+
+    result = await run_in_threadpool(run)
+    if result is None:
+        return Response(status_code=202)  # notifications only
+    headers = {}
+    if isinstance(body, dict) and body.get("method") == "initialize" and "result" in result:
+        headers["Mcp-Protocol-Version"] = result["result"]["protocolVersion"]
+    return JSONResponse(result, headers=headers)
+
+
+@app.get("/mcp")
+@app.delete("/mcp")
+def mcp_no_stream():
+    """This server doesn't push messages or keep sessions; clients just POST."""
+    return Response(status_code=405, headers={"Allow": "POST"})
 
 
 # ================================================================ front end

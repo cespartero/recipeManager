@@ -41,6 +41,17 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_agent TEXT
 );
 
+-- Personal access tokens for AI tools connecting over MCP. Only a hash is kept.
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    hint TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used TEXT
+);
+
 -- One-time links that let a user add their authenticator from anywhere.
 CREATE TABLE IF NOT EXISTS invites (
     token_hash TEXT PRIMARY KEY,

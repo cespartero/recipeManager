@@ -199,6 +199,32 @@ def user_from_request(request: Request) -> dict | None:
     return row
 
 
+# ---------------------------------------------------------------- personal access tokens (MCP)
+
+TOKEN_PREFIX = "mpat_"
+
+
+def create_token(user_id: int, name: str) -> dict:
+    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    tid = db.execute("INSERT INTO api_tokens(user_id, name, token_hash, hint, created_at) VALUES(?,?,?,?,?)",
+                     (user_id, name.strip()[:60] or "AI tool", _hash(token), token[-4:], db.now()))
+    return {"id": tid, "token": token}
+
+
+def user_from_token(token: str) -> dict | None:
+    token = (token or "").strip()
+    if not token.startswith(TOKEN_PREFIX):
+        return None
+    row = db.one(USER_SELECT + ", api_tokens t WHERE t.user_id = u.id AND t.token_hash = ? AND u.active = 1", (_hash(token),))
+    if row:
+        db.execute("UPDATE api_tokens SET last_used = ? WHERE token_hash = ?", (db.now(), _hash(token)))
+    return row
+
+
+def set_current(user: dict):
+    _current.set(user)
+
+
 # ---------------------------------------------------------------- request guards
 
 async def require_user(request: Request) -> dict:
