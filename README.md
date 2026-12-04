@@ -31,7 +31,7 @@ Don't use the polling option: it can redeploy before GitHub has finished buildin
 ### Without Portainer
 
 ```bash
-git clone https://github.com/cespartero/recipeManager.git && cd recipemanager
+git clone https://github.com/cespartero/recipeManager.git && cd recipeManager
 cp .env.example .env                 # add your ANTHROPIC_API_KEY
 echo <token> | docker login ghcr.io -u cespartero --password-stdin
 docker compose pull && docker compose up -d
