@@ -1,0 +1,1077 @@
+/* Meal Planner front end — plain JS, no build step. */
+"use strict";
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const view = $("#view");
+
+const S = { status: null, prefs: null, weekStart: null, swapFrom: null, recipes: null };
+
+/* ---------------------------------------------------------------- api */
+async function api(method, path, body) {
+  const res = await fetch("/api" + path, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* empty */ }
+  if (!res.ok) throw new Error((data && (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail))) || res.statusText);
+  return data;
+}
+const GET = (p) => api("GET", p);
+const POST = (p, b) => api("POST", p, b || {});
+const PATCH = (p, b) => api("PATCH", p, b);
+const PUT = (p, b) => api("PUT", p, b);
+const DEL = (p) => api("DELETE", p);
+
+
+/* ---------------------------------------------------------------- icons */
+const ICON = {
+  calendar: '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  book: '<path d="M2 4h7a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H2zM22 4h-7a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h8z"/>',
+  cart: '<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.7 12.4a2 2 0 0 0 2 1.6h8.6a2 2 0 0 0 2-1.6L22 7H6"/>',
+  sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  left: '<path d="M15 18l-6-6 6-6"/>',
+  right: '<path d="M9 18l6-6-6-6"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+  dots: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  swap: '<path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  check: '<path d="M5 12l5 5L20 7"/>',
+  heart: '<path d="M12 20s-7-4.4-9-9a4.8 4.8 0 0 1 9-3 4.8 4.8 0 0 1 9 3c-2 4.6-9 9-9 9z"/>',
+  star: '<path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4 6.1 20.5l1.2-6.5L2.5 9.4l6.6-.9z"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/>',
+  link: '<path d="M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>',
+  share: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>',
+  copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/>',
+  pot: '<path d="M3 11h18M5 11v6a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-6M8 7c0-1 1-1 1-2M12 7c0-1 1-1 1-2M16 7c0-1 1-1 1-2"/>',
+};
+const ic = (n, cls = "") => `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICON[n]}</svg>`;
+const THUMB_COLOURS = ["#2b6a4a", "#d8402a", "#2a6f8f", "#b5651d", "#7a8b2a", "#9b3d5a", "#3d5a80"];
+function thumbStyle(title) {
+  let h = 0; for (const c of title || "") h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return `background-color:${THUMB_COLOURS[h % THUMB_COLOURS.length]}`;
+}
+const initial = (t) => esc((t || "?").trim().charAt(0).toUpperCase());
+/* recipe picture, or a coloured tile with its first letter */
+const picStyle = (r) => (r.image_url ? `background-image:url('${esc(r.image_url)}')` : thumbStyle(r.title));
+const picText = (r) => (r.image_url ? "" : initial(r.title));
+
+function askConfirm(msg, yes = "Remove") {
+  return new Promise((resolve) => {
+    openSheet(`<h2>${esc(msg)}</h2><div class="row" style="margin-top:18px"><button class="btn primary" id="cfYes">${esc(yes)}</button><button class="btn" id="cfNo">Cancel</button></div>`, (root) => {
+      $("#cfYes", root).onclick = () => { S.confirmResolve = null; closeSheet(); resolve(true); };
+      $("#cfNo", root).onclick = () => closeSheet();
+    });
+    S.confirmResolve = resolve;
+  });
+}
+
+/* ---------------------------------------------------------------- dates */
+const pad = (n) => String(n).padStart(2, "0");
+const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parse = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
+const todayIso = () => iso(new Date());
+const DOW = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DOW_LONG = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const fmtDay = (s) => { const d = parse(s); return `${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}`; };
+function weekStartOf(s) {
+  const d = parse(s);
+  const startDow = (S.prefs?.week_start || "monday") === "sunday" ? 0 : 1;
+  const diff = (d.getDay() - startDow + 7) % 7;
+  d.setDate(d.getDate() - diff);
+  return iso(d);
+}
+const MEAL_LABEL = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner" };
+const mealsOn = () => (S.prefs?.meals?.length ? S.prefs.meals : ["dinner"]);
+const ORDERED_MEALS = ["breakfast", "lunch", "dinner"];
+
+/* ---------------------------------------------------------------- ui bits */
+let toastTimer;
+function toast(msg, ms = 2600, err = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.classList.toggle("err", err);
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+function fail(e) { console.error(e); toast(e.message || String(e), 5000, true); }
+
+function openSheet(html, onOpen) {
+  $("#sheet").innerHTML = `<button class="btn ghost icon sheet-x" data-close aria-label="Close">${ic("x")}</button>` + html;
+  $("#sheetWrap").hidden = false;
+  document.body.style.overflow = "hidden";
+  onOpen && onOpen($("#sheet"));
+  const f = $("#sheet [autofocus]");
+  if (f && matchMedia("(pointer:fine)").matches) f.focus();
+}
+function closeSheet() {
+  if (S.confirmResolve) { const r = S.confirmResolve; S.confirmResolve = null; r(false); }
+  $("#sheetWrap").hidden = true;
+  $("#sheet").innerHTML = "";
+  document.body.style.overflow = "";
+}
+$("#sheetWrap").addEventListener("click", (e) => { if (e.target.closest("[data-close]")) closeSheet(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeSheet(); cancelSwap(); } });
+
+async function busy(btn, fn, label) {
+  const old = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner"></span> ${label || ""}`;
+  try { return await fn(); } finally { if (btn.isConnected) { btn.disabled = false; btn.innerHTML = old; } }
+}
+
+function stars(n, name = "rating") {
+  return `<span class="stars" data-stars="${name}">${[1, 2, 3, 4, 5].map((i) => `<button type="button" data-v="${i}" class="${i <= (n || 0) ? "on" : ""}" aria-label="${i} star">${ic("star", "fill")}</button>`).join("")}</span>`;
+}
+const roStars = (n) => (n ? `<span class="stars ro" aria-label="${n} stars">${ic("star", "fill").repeat(n)}</span>` : "");
+function bindStars(root, cb) {
+  $$("[data-stars]", root).forEach((el) => el.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    const v = Number(b.dataset.v);
+    $$("button", el).forEach((x) => x.classList.toggle("on", Number(x.dataset.v) <= v));
+    cb(v, el.dataset.stars);
+  }));
+}
+const favLabel = (on) => `${ic("heart", on ? "fill" : "")} ${on ? "Favourite" : "Add to favourites"}`;
+const mins = (m) => (m ? (m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? " " + (m % 60) + "m" : ""}` : `${m} min`) : "");
+const ago = (s) => {
+  if (!s) return "";
+  const days = Math.round((parse(todayIso()) - parse(s)) / 864e5);
+  if (days <= 0) return "today";
+  if (days === 1) return "yesterday";
+  if (days < 14) return `${days} days ago`;
+  if (days < 60) return `${Math.round(days / 7)} weeks ago`;
+  return `${Math.round(days / 30)} months ago`;
+};
+
+/* scale "1 1/2 cups flour" by a factor, for display only */
+const UF = { "½": .5, "⅓": 1 / 3, "⅔": 2 / 3, "¼": .25, "¾": .75, "⅛": .125, "⅜": .375, "⅝": .625, "⅞": .875 };
+function fmtNum(q) {
+  if (Math.abs(q - Math.round(q)) < 0.02) return String(Math.round(q));
+  const w = Math.floor(q), f = q - w;
+  const fr = [[.25, "¼"], [1 / 3, "⅓"], [.5, "½"], [2 / 3, "⅔"], [.75, "¾"], [.125, "⅛"]].find(([v]) => Math.abs(v - f) < 0.03);
+  if (fr && q < 20) return (w || "") + fr[1];
+  return q < 10 ? q.toFixed(1).replace(/\.0$/, "") : String(Math.round(q));
+}
+function scaleLine(line, factor) {
+  if (factor === 1) return line;
+  const re = /^(\s*)(\d+(?:\.\d+)?(?:\s+\d+\/\d+)?|\d+\/\d+|[½⅓⅔¼¾⅛⅜⅝⅞]|\d+\s*[½⅓⅔¼¾⅛⅜⅝⅞])/;
+  const m = line.match(re);
+  if (!m) return line;
+  let s = m[2].trim(), v = 0;
+  const uf = s.match(/[½⅓⅔¼¾⅛⅜⅝⅞]/);
+  if (uf) { v = UF[uf[0]] + (parseFloat(s) || 0); }
+  else if (s.includes("/")) { const parts = s.split(/\s+/); v = parts.length === 2 ? Number(parts[0]) + eval(parts[1]) : eval(parts[0]); } // eslint-disable-line no-eval
+  else v = parseFloat(s);
+  if (!v) return line;
+  return m[1] + fmtNum(v * factor) + line.slice(m[0].length);
+}
+
+/* ---------------------------------------------------------------- router */
+async function route() {
+  const h = location.hash.replace(/^#\/?/, "") || "plan";
+  const [page, a, b] = h.split("/");
+  $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === (page === "recipe" ? "recipes" : page)));
+  closeSheet();
+  cancelSwap();
+  clearInterval(S.poll);
+  try {
+    if (page === "plan") await renderPlan(a);
+    else if (page === "recipes") await renderRecipes();
+    else if (page === "recipe" && a === "new") renderRecipeForm({ ingredients: [], instructions: [], tags: [] });
+    else if (page === "recipe" && b === "edit") renderRecipeForm(await GET(`/recipes/${a}`));
+    else if (page === "recipe") await renderRecipe(a);
+    else if (page === "shopping") await renderShopping();
+    else if (page === "settings") await renderSettings();
+    else location.hash = "#/plan";
+  } catch (e) { fail(e); }
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+
+/* ================================================================ PLAN */
+const PLAN_MODES = { week: "Week", next7: "Next 7 days", month: "Month" };
+function savedMode() { try { return localStorage.getItem("planMode"); } catch { return null; } }
+function saveMode(m) { try { localStorage.setItem("planMode", m); } catch { /* private mode */ } }
+const monthFirst = (s) => s.slice(0, 8) + "01";
+const monthLast = (s) => { const d = parse(monthFirst(s)); return iso(new Date(d.getFullYear(), d.getMonth() + 1, 0)); };
+
+/* the dates on screen, plus the 7-day block used by "Suggest" and "Add to list" */
+function planRange(mode, anchor) {
+  const t = todayIso();
+  if (mode === "next7") return { start: anchor, end: addDays(anchor, 6), block: anchor };
+  if (mode === "month") {
+    const ms = monthFirst(anchor), me = monthLast(anchor);
+    const block = t >= ms && t <= me ? t : ms;
+    return { start: weekStartOf(ms), end: addDays(weekStartOf(me), 6), monthStart: ms, monthEnd: me, block };
+  }
+  const ws = weekStartOf(anchor);
+  return { start: ws, end: addDays(ws, 6), block: ws };
+}
+
+async function renderPlan(anchor) {
+  S.mode = S.mode || savedMode() || "week";
+  if (!PLAN_MODES[S.mode]) S.mode = "week";
+  const t = todayIso();
+  S.anchor = anchor || S.anchor || (S.mode === "week" ? weekStartOf(t) : t);
+  const R = planRange(S.mode, S.anchor);
+  S.weekStart = R.block;
+  const blockEnd = addDays(R.block, 6);
+  const entries = await GET(`/plan?start=${R.start}&end=${R.end}`);
+  const meals = ORDERED_MEALS.filter((m) => mealsOn().includes(m));
+  const extraMeals = [...new Set(entries.map((e) => e.meal))].filter((m) => !meals.includes(m));
+  const allMeals = [...meals, ...extraMeals];
+  const sd = parse(R.start), ed = parse(R.end);
+  let label, nowBtn = "", prevLbl, nextLbl;
+  if (S.mode === "month") {
+    const md = parse(R.monthStart);
+    label = `${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][md.getMonth()]} ${md.getFullYear()}`;
+    if (t < R.monthStart || t > R.monthEnd) nowBtn = "This month";
+    prevLbl = "Previous month"; nextLbl = "Next month";
+  } else {
+    label = sd.getMonth() === ed.getMonth() ? `${sd.getDate()}–${ed.getDate()} ${MON[ed.getMonth()]}` : `${sd.getDate()} ${MON[sd.getMonth()]} – ${ed.getDate()} ${MON[ed.getMonth()]}`;
+    if (S.mode === "week" && (t < R.start || t > R.end)) nowBtn = "This week";
+    if (S.mode === "next7" && R.start !== t) nowBtn = "From today";
+    prevLbl = "Previous 7 days"; nextLbl = "Next 7 days";
+  }
+  const blockHasRecipes = entries.some((e) => e.recipe_id && e.date >= R.block && e.date <= blockEnd);
+  const listLbl = { week: "Add week to list", next7: "Add these 7 days to list", month: "Add next 7 days to list" }[S.mode];
+  const filled = entries.filter((e) => S.mode !== "month" || (e.date >= R.monthStart && e.date <= R.monthEnd)).length;
+
+  view.innerHTML = `
+  <div class="pagehead">
+    <div class="weeknav">
+      <button class="btn icon" data-nav="-1" aria-label="${prevLbl}">${ic("left")}</button>
+      <h1>${label}</h1>
+      <button class="btn icon" data-nav="1" aria-label="${nextLbl}">${ic("right")}</button>
+      ${nowBtn ? `<button class="btn small" data-nav="now">${nowBtn}</button>` : ""}
+    </div>
+    <div class="spacer"></div>
+    <span class="seg modeseg" id="modeSeg" role="tablist">${Object.entries(PLAN_MODES).map(([k, v]) => `<button role="tab" data-mode="${k}" class="${k === S.mode ? "on" : ""}" aria-selected="${k === S.mode}">${v}</button>`).join("")}</span>
+    <div class="plan-actions">
+      ${S.status.ai ? `<button class="btn ai" id="suggestWeek">${ic("sparkle")} Suggest meals</button>` : ""}
+      <button class="btn" id="weekToList" aria-label="${listLbl}" title="${listLbl} (${fmtDay(R.block)} – ${fmtDay(blockEnd)})" ${blockHasRecipes ? "" : "disabled"}>${ic("cart")}<span class="lbl"> ${listLbl}</span></button>
+      ${S.mode !== "month" ? `<button class="btn icon" id="weekMore" aria-label="More">${ic("dots")}</button>` : ""}
+    </div>
+  </div>
+  ${S.mode === "month" ? monthHtml(R, entries, allMeals, t) : weekHtml(R.start, entries, allMeals, t)}
+  <p class="hint">${filled ? `${filled} meal${filled > 1 ? "s" : ""} planned. ` : ""}${S.mode === "month" && innerWidth <= 760
+    ? "Tap a day to see, add or change its meals."
+    : `Drag a meal onto another day to move it, or onto another meal to swap them${"ontouchstart" in window ? " (press and hold to pick it up)" : ""}. Tap a meal for more options.`}</p>`;
+
+  $$("[data-nav]").forEach((b) => b.addEventListener("click", () => {
+    const v = b.dataset.nav;
+    let a;
+    if (v === "now") a = S.mode === "week" ? weekStartOf(t) : t;
+    else if (S.mode === "month") { const d = parse(monthFirst(S.anchor)); d.setMonth(d.getMonth() + Number(v)); a = iso(d); }
+    else a = addDays(S.mode === "week" ? R.start : S.anchor, 7 * Number(v));
+    location.hash = `#/plan/${a}`;
+  }));
+  $$("#modeSeg button").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.mode === S.mode) return;
+    S.mode = b.dataset.mode; saveMode(S.mode);
+    // keep the dates in view as close as possible when switching
+    const keep = t >= R.start && t <= R.end ? t : (S.mode === "month" ? R.block : R.start);
+    S.anchor = S.mode === "week" ? weekStartOf(keep) : keep;
+    history.replaceState(null, "", `#/plan/${S.anchor}`);
+    renderPlan(S.anchor).catch(fail);
+  }));
+  $$("[data-add]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); const [d, m] = b.dataset.add.split("|"); openAddSheet(d, m); }));
+  $$("[data-daymenu]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); openDayMenu(b.dataset.daymenu, entries); }));
+  $$("[data-cell]").forEach((c) => c.addEventListener("click", (ev) => {
+    if (ev.target.closest(".entry") && innerWidth > 760) return;
+    openDaySheet(c.dataset.cell, entries, allMeals);
+  }));
+  $("#suggestWeek")?.addEventListener("click", () => openSuggestSheet());
+  $("#weekToList").addEventListener("click", (e) => addPlanToList(e.currentTarget, R.block, blockEnd));
+  $("#weekMore")?.addEventListener("click", () => openWeekMenu(entries.filter((e) => e.date >= R.block && e.date <= blockEnd)));
+  const byId = Object.fromEntries(entries.map((e) => [e.id, e]));
+  $$(".entry").forEach((el) => {
+    const e = byId[el.dataset.id];
+    enableDrag(el);
+    el.addEventListener("click", (ev) => {
+      if (S.mode === "month" && innerWidth <= 760) return; // the cell handles taps on phones
+      ev.stopPropagation();
+      if (el.dataset.justDragged) { delete el.dataset.justDragged; return; }
+      if (S.swapFrom) return finishSwap(e);
+      openEntrySheet(e);
+    });
+  });
+}
+
+function weekHtml(start, entries, allMeals, t) {
+  const days = [...Array(7)].map((_, i) => addDays(start, i));
+  return `<div class="week" id="week">
+    ${days.map((d) => {
+      const dt = parse(d);
+      return `<div class="day card ${d === t ? "today" : ""} ${d < t ? "past" : ""}" data-day="${d}">
+        <div class="dayhead"><span class="dn"><span class="long">${DOW_LONG[dt.getDay()]}</span><span class="short">${DOW[dt.getDay()]}</span></span><span class="dd">${dt.getDate()} ${MON[dt.getMonth()]}</span>${d === t ? `<span class="todaypill">Today</span>` : ""}
+          <button class="btn ghost icon small" data-daymenu="${d}" aria-label="Day options">${ic("dots")}</button></div><div class="daybody">
+        ${allMeals.map((m) => `
+          <div class="slot" data-slot="${d}|${m}">
+            ${allMeals.length > 1 ? `<div class="slot-label">${MEAL_LABEL[m] || m}</div>` : ""}
+            ${entries.filter((e) => e.date === d && e.meal === m).map(entryHtml).join("")}
+            <button class="addbtn" data-add="${d}|${m}">${ic("plus")} Add</button>
+          </div>`).join("")}
+      </div></div>`;
+    }).join("")}
+  </div>`;
+}
+
+function monthHtml(R, entries, allMeals, t) {
+  const days = [];
+  for (let d = R.start; d <= R.end; d = addDays(d, 1)) days.push(d);
+  const heads = [...Array(7)].map((_, i) => DOW[parse(addDays(R.start, i)).getDay()]);
+  return `<div class="month" id="month">
+    ${heads.map((h) => `<div class="mdow">${h}</div>`).join("")}
+    ${days.map((d) => {
+      const out = d < R.monthStart || d > R.monthEnd;
+      const dayEntries = entries.filter((e) => e.date === d);
+      return `<div class="mcell ${out ? "out" : ""} ${d === t ? "today" : ""} ${d < t ? "past" : ""}" data-cell="${d}" tabindex="0" aria-label="${fmtDay(d)}, ${dayEntries.length} meal${dayEntries.length === 1 ? "" : "s"}">
+        <span class="mnum">${parse(d).getDate()}</span>
+        ${allMeals.map((m) => `<div class="slot mslot" data-slot="${d}|${m}">${dayEntries.filter((e) => e.meal === m).map(miniHtml).join("")}</div>`).join("")}
+      </div>`;
+    }).join("")}
+  </div>`;
+}
+function miniHtml(e) {
+  const colour = e.recipe_id ? thumbStyle(e.title) : `background-color:${e.notes ? "var(--butter)" : "var(--muted)"}`;
+  return `<div class="entry mini ${e.status}" data-id="${e.id}" title="${esc(e.title)}"><span class="dot" style="${colour}"></span><span class="et">${esc(e.title)}</span></div>`;
+}
+
+/* one day's meals in a sheet (used by the month view) */
+function openDaySheet(d, entries, allMeals) {
+  const list = entries.filter((e) => e.date === d);
+  openSheet(`
+    <h2>${fmtDay(d)}</h2><div class="sub">${list.length ? `${list.length} meal${list.length === 1 ? "" : "s"} planned` : "Nothing planned yet"}</div>
+    ${allMeals.map((m) => `
+      ${allMeals.length > 1 ? `<div class="label">${MEAL_LABEL[m] || m}</div>` : ""}
+      ${list.filter((e) => e.meal === m).map((e) => `
+        <div class="pick" data-eid="${e.id}" tabindex="0">
+          ${e.recipe_id ? `<span class="thumb" style="${picStyle(e)}">${picText(e)}</span>` : `<span class="thumb ${e.notes ? "idea" : "free"}">${ic(e.notes ? "sparkle" : "pot")}</span>`}
+          <div><div class="pt">${esc(e.title)}${e.status === "cooked" ? ` <span style="color:var(--basil)">${ic("check")}</span>` : ""}</div>
+          <div class="pm">${[mins(e.total_mins), e.servings ? `serves ${e.servings}` : "", !e.recipe_id && e.notes ? "New idea" : ""].filter(Boolean).join(" · ")}</div></div>
+        </div>`).join("")}
+      <button class="addbtn" data-dadd="${m}" style="margin-top:6px">${ic("plus")} Add ${allMeals.length > 1 ? (MEAL_LABEL[m] || m).toLowerCase() : "a meal"}</button>`).join("")}
+    <div class="actions"><button class="btn" id="dayOpts">${ic("dots")} Day options (swap day, clear, suggest…)</button></div>`,
+  (root) => {
+    $$("[data-eid]", root).forEach((p) => p.addEventListener("click", () => openEntrySheet(list.find((e) => e.id === Number(p.dataset.eid)))));
+    $$("[data-dadd]", root).forEach((b) => b.addEventListener("click", () => openAddSheet(d, b.dataset.dadd)));
+    $("#dayOpts", root).addEventListener("click", () => openDayMenu(d, entries));
+  });
+}
+
+function entryHtml(e) {
+  const thumb = e.recipe_id ? `<span class="thumb" style="${picStyle(e)}">${picText(e)}</span>`
+    : e.notes ? `<span class="thumb idea">${ic("sparkle")}</span>` : `<span class="thumb free">${ic("pot")}</span>`;
+  const meta = [e.total_mins ? ic("clock") + mins(e.total_mins) : "", e.servings ? ic("users") + e.servings : "", !e.recipe_id && e.notes ? "New idea" : ""].filter(Boolean).join(" ");
+  return `<div class="entry ${e.status} ${e.recipe_id ? "" : "noref"}" data-id="${e.id}" tabindex="0">
+    ${thumb}<div style="min-width:0"><div class="et">${esc(e.title)}</div>${meta ? `<div class="em">${meta}</div>` : ""}</div>${e.status === "cooked" ? `<span class="tick">${ic("check")}</span>` : ""}</div>`;
+}
+
+async function refreshPlan() { if ((location.hash || "#/plan").startsWith("#/plan")) await renderPlan(S.anchor); }
+
+/* ---- drag & drop (pointer events: works with mouse and touch) */
+let drag = null;
+document.addEventListener("touchmove", (e) => { if (drag?.active) e.preventDefault(); }, { passive: false });
+document.addEventListener("contextmenu", (e) => { if (e.target.closest(".entry")) e.preventDefault(); });
+
+function enableDrag(el) {
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || S.swapFrom) return;
+    const touch = e.pointerType !== "mouse";
+    drag = { el, id: Number(el.dataset.id), x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, active: false, touch, pid: e.pointerId };
+    if (touch) drag.timer = setTimeout(() => startDrag(), 280);
+  });
+}
+function startDrag() {
+  if (!drag || drag.active) return;
+  drag.active = true;
+  const r = drag.el.getBoundingClientRect();
+  drag.dx = drag.x - r.left; drag.dy = drag.y - r.top;
+  drag.ghost = drag.el.cloneNode(true);
+  drag.ghost.classList.add("drag-ghost");
+  drag.ghost.style.width = Math.min(r.width, 280) + "px";
+  document.body.appendChild(drag.ghost);
+  drag.el.classList.add("dragging");
+  document.body.classList.add("dragging-active");
+  navigator.vibrate?.(15);
+  moveGhost();
+  autoScroll();
+}
+function moveGhost() {
+  if (!drag?.ghost) return;
+  drag.ghost.style.left = drag.x - drag.dx + "px";
+  drag.ghost.style.top = drag.y - drag.dy + "px";
+  $$(".drop-hint, .drop-swap").forEach((x) => x.classList.remove("drop-hint", "drop-swap"));
+  const t = dropTarget();
+  if (t?.entry) t.entry.classList.add("drop-swap");
+  else if (t?.slot) t.slot.classList.add("drop-hint");
+}
+function dropTarget() {
+  const under = document.elementFromPoint(drag.x, drag.y);
+  if (!under) return null;
+  const entry = under.closest(".entry");
+  if (entry && entry !== drag.el && !entry.classList.contains("drag-ghost")) return { entry, slot: entry.closest(".slot") };
+  let slot = under.closest(".slot");
+  if (!slot) { const day = under.closest(".day, .mcell"); if (day) slot = $(".slot", day); }
+  return slot ? { slot } : null;
+}
+function autoScroll() {
+  if (!drag?.active) return;
+  const edge = 70, h = window.innerHeight;
+  if (drag.y < edge) window.scrollBy(0, -12);
+  else if (drag.y > h - edge - (innerWidth <= 760 ? 64 : 0)) window.scrollBy(0, 12);
+  requestAnimationFrame(autoScroll);
+}
+document.addEventListener("pointermove", (e) => {
+  if (!drag || e.pointerId !== drag.pid) return;
+  drag.x = e.clientX; drag.y = e.clientY;
+  const dist = Math.hypot(drag.x - drag.x0, drag.y - drag.y0);
+  if (!drag.active) {
+    if (dist > 8) { if (drag.touch) { clearTimeout(drag.timer); drag = null; } else startDrag(); }
+    return;
+  }
+  e.preventDefault();
+  moveGhost();
+});
+document.addEventListener("pointerup", (e) => endDrag(e, true));
+document.addEventListener("pointercancel", (e) => endDrag(e, false));
+async function endDrag(e, drop) {
+  if (!drag || e.pointerId !== drag.pid) return;
+  const d = drag; drag = null;
+  clearTimeout(d.timer);
+  if (!d.active) return;
+  const t = drop ? (() => { drag = d; const r = dropTarget(); drag = null; return r; })() : null;
+  d.ghost?.remove();
+  d.el.classList.remove("dragging");
+  document.body.classList.remove("dragging-active");
+  $$(".drop-hint, .drop-swap").forEach((x) => x.classList.remove("drop-hint", "drop-swap"));
+  d.el.dataset.justDragged = "1";
+  setTimeout(() => delete d.el.dataset.justDragged, 50);
+  if (!t) return;
+  try {
+    if (t.entry) {
+      await POST("/plan/swap", { a: d.id, b: Number(t.entry.dataset.id) });
+      toast("Swapped");
+    } else {
+      const [date, meal] = t.slot.dataset.slot.split("|");
+      const src = d.el.closest(".slot").dataset.slot;
+      if (src === t.slot.dataset.slot) return;
+      await POST("/plan/move", { id: d.id, date, meal });
+      toast(`Moved to ${fmtDay(date)}`);
+    }
+    await refreshPlan();
+  } catch (err) { fail(err); }
+}
+
+/* ---- swap mode (tap-based alternative to dragging) */
+function startSwap(e) {
+  S.swapFrom = e;
+  closeSheet();
+  const b = $("#banner");
+  b.innerHTML = `<span>Tap the meal to swap with <b>${esc(e.title)}</b></span><button id="swapCancel">Cancel</button>`;
+  b.hidden = false;
+  $("#swapCancel").onclick = cancelSwap;
+  $(`.entry[data-id="${e.id}"]`)?.classList.add("swap-src");
+}
+function cancelSwap() {
+  S.swapFrom = null;
+  $("#banner").hidden = true;
+  $$(".swap-src").forEach((x) => x.classList.remove("swap-src"));
+}
+async function finishSwap(target) {
+  const a = S.swapFrom; cancelSwap();
+  if (a.id === target.id) return;
+  try { await POST("/plan/swap", { a: a.id, b: target.id }); toast("Swapped"); await refreshPlan(); } catch (e) { fail(e); }
+}
+
+/* ---- add a meal to a slot */
+async function loadRecipes(force) {
+  if (!S.recipes || force) S.recipes = await GET("/recipes");
+  return S.recipes;
+}
+async function openAddSheet(date, meal, replaceEntry) {
+  const recipes = await loadRecipes(true);
+  const title = replaceEntry ? `Change ${esc(replaceEntry.title)}` : `Add ${MEAL_LABEL[meal]?.toLowerCase() || meal}`;
+  openSheet(`
+    <h2>${title}</h2><div class="sub">${fmtDay(date)}</div>
+    <input type="search" id="pickQ" placeholder="Search your recipes…" autofocus>
+    <div class="row" style="margin-top:10px">
+      ${["Leftovers", "Takeaway", "Eating out", "Something easy"].map((x) => `<span class="chip" data-quick="${x}">${x}</span>`).join("")}
+      ${S.status.ai ? `<span class="chip ai" id="aiPick">${ic("sparkle")} Ideas for this ${esc(meal)}</span>` : ""}
+    </div>
+    <div class="pick-list" id="pickList"></div>
+    <div class="row" style="margin-top:10px"><input type="text" id="freeText" placeholder="Or type anything, e.g. Tacos" style="flex:1"><button class="btn primary" id="freeAdd">Add</button></div>`,
+  (root) => {
+    const sorted = [...recipes].sort((a, b) => (b.favourite - a.favourite) || ((b.rating || 0) - (a.rating || 0)) || ((a.last_cooked || "") < (b.last_cooked || "") ? -1 : 1));
+    const draw = (q) => {
+      q = q.toLowerCase();
+      const list = sorted.filter((r) => !q || r.title.toLowerCase().includes(q) || r.tags.some((t) => t.includes(q)));
+      $("#pickList", root).innerHTML = list.length ? list.slice(0, 60).map((r) => `
+        <div class="pick" data-rid="${r.id}" tabindex="0">
+          <span class="thumb" style="${picStyle(r)}">${picText(r)}</span>
+          <div><div class="pt">${esc(r.title)}${r.favourite ? ` <span style="color:var(--tomato)">${ic("heart", "fill")}</span>` : ""}</div>
+          <div class="pm">${[mins(r.total_mins), r.last_cooked ? "had " + ago(r.last_cooked) : "not had yet", r.next_planned ? "planned " + fmtDay(r.next_planned) : ""].filter(Boolean).join(" · ")} ${roStars(r.rating)}</div></div>
+        </div>`).join("") : `<div class="empty small">${recipes.length ? "No matches." : 'No recipes yet. Import some from the <a href="#/recipes">Recipes</a> tab.'}</div>`;
+    };
+    draw("");
+    $("#pickQ", root).addEventListener("input", (e) => draw(e.target.value));
+    const choose = async (body) => {
+      try {
+        if (replaceEntry) await PATCH(`/plan/${replaceEntry.id}`, { recipe_id: body.recipe_id || null, title: body.title, notes: body.notes ?? replaceEntry.notes });
+        else await POST("/plan", { date, meal, ...body });
+        closeSheet(); await refreshPlan();
+      } catch (e) { fail(e); }
+    };
+    $("#pickList", root).addEventListener("click", (e) => { const p = e.target.closest("[data-rid]"); if (p) choose({ recipe_id: Number(p.dataset.rid) }); });
+    $$("[data-quick]", root).forEach((c) => c.addEventListener("click", () => choose({ title: c.dataset.quick })));
+    const free = () => { const v = $("#freeText", root).value.trim(); if (v) choose({ title: v }); };
+    $("#freeAdd", root).addEventListener("click", free);
+    $("#freeText", root).addEventListener("keydown", (e) => e.key === "Enter" && free());
+    $("#aiPick", root)?.addEventListener("click", () => openSuggestSheet({ start: date, days: 1, meals: [meal], options: 3, replace: replaceEntry }));
+  });
+}
+
+/* ---- tap a meal */
+function openEntrySheet(e) {
+  const base = S.mode === "week" ? weekStartOf(e.date) : S.mode === "next7" ? S.anchor : weekStartOf(e.date);
+  const weekDays = [...Array(14)].map((_, i) => addDays(base, i));
+  const hh = S.prefs.household_size || 4;
+  openSheet(`
+    <h2>${esc(e.title)}</h2>
+    <div class="sub">${fmtDay(e.date)} · ${MEAL_LABEL[e.meal] || e.meal}${e.total_mins ? " · " + mins(e.total_mins) : ""}</div>
+    ${!e.recipe_id && e.notes ? `<div class="ai-note">${ic("sparkle")}<span>${esc(e.notes)}</span></div>` : ""}
+    <div class="row" style="margin-bottom:12px">
+      ${e.recipe_id ? `<a class="btn primary" href="#/recipe/${e.recipe_id}?servings=${e.servings || hh}">${ic("book")} Open recipe</a>` : ""}
+      ${!e.recipe_id && S.status.ai ? `<button class="btn ai" id="genRecipe">${ic("sparkle")} Write the full recipe</button>` : ""}
+      ${e.recipe_id ? `<button class="btn" id="toList">${ic("cart")} Add to list</button>` : ""}
+    </div>
+    <div class="label">Move to another day</div>
+    <div class="daygrid">${weekDays.slice(0, 7).map((d) => dayBtn(d, e.date)).join("")}</div>
+    <div class="daygrid" style="margin-top:4px">${weekDays.slice(7).map((d) => dayBtn(d, e.date)).join("")}</div>
+    ${e.recipe_id ? `<div class="row" style="margin-top:14px"><span style="font-weight:600;font-size:14px">Servings</span><span class="stepper"><button data-sv="-1">−</button><span id="sv">${e.servings || hh}</span><button data-sv="1">+</button></span></div>` : ""}
+    ${e.date <= todayIso() ? `<div class="row" style="margin-top:14px"><span style="font-weight:600;font-size:14px">How was it?</span>${stars(e.rating)}</div>` : ""}
+    <div class="actions">
+      <button class="btn" id="swapBtn">${ic("swap")} Swap with another meal</button>
+      <button class="btn" id="changeBtn">${ic("edit")} Change to something else</button>
+      ${S.status.ai ? `<button class="btn" id="replaceAi">${ic("sparkle")} Suggest a replacement</button>` : ""}
+      ${e.date <= todayIso() ? `<button class="btn" id="cookedBtn">${e.status === "cooked" ? ic("undo") + " Mark as not cooked" : ic("check") + " Mark as cooked"}</button><button class="btn" id="skipBtn">${e.status === "skipped" ? ic("undo") + " We did have this" : ic("ban") + " We didn't have this"}</button>` : ""}
+      <button class="btn danger" id="removeBtn">${ic("trash")} Remove from plan</button>
+    </div>`,
+  (root) => {
+    $$("[data-move]", root).forEach((b) => b.addEventListener("click", async () => {
+      try { await POST("/plan/move", { id: e.id, date: b.dataset.move, meal: e.meal }); closeSheet(); toast(`Moved to ${fmtDay(b.dataset.move)}`); await refreshPlan(); } catch (x) { fail(x); }
+    }));
+    $$("[data-sv]", root).forEach((b) => b.addEventListener("click", async () => {
+      const v = Math.max(1, Number($("#sv", root).textContent) + Number(b.dataset.sv));
+      $("#sv", root).textContent = v;
+      e.servings = v;
+      try { await PATCH(`/plan/${e.id}`, { servings: v }); } catch (x) { fail(x); }
+    }));
+    bindStars(root, async (v) => { try { await PATCH(`/plan/${e.id}`, { rating: v, status: "cooked" }); e.rating = v; toast("Thanks — that'll help future suggestions"); refreshPlan(); } catch (x) { fail(x); } });
+    $("#toList", root)?.addEventListener("click", async (ev) => {
+      await busy(ev.currentTarget, async () => {
+        try { const r = await POST("/shopping/from-recipe", { recipe_id: e.recipe_id, servings: e.servings || hh }); shopToast(r); updateBadge(r.items); } catch (x) { fail(x); }
+      });
+    });
+    $("#genRecipe", root)?.addEventListener("click", (ev) => busy(ev.currentTarget, async () => {
+      try { const r = await POST("/ai/generate-recipe", { title: e.title, description: e.notes, plan_entry_id: e.id }); closeSheet(); toast(`Saved “${r.title}” to your recipes`); await refreshPlan(); } catch (x) { fail(x); }
+    }, "Writing recipe…"));
+    $("#swapBtn", root).addEventListener("click", () => startSwap(e));
+    $("#changeBtn", root).addEventListener("click", () => openAddSheet(e.date, e.meal, e));
+    $("#replaceAi", root)?.addEventListener("click", () => openSuggestSheet({ start: e.date, days: 1, meals: [e.meal], options: 3, replace: e }));
+    $("#cookedBtn", root)?.addEventListener("click", async () => { try { await PATCH(`/plan/${e.id}`, { status: e.status === "cooked" ? "planned" : "cooked" }); closeSheet(); refreshPlan(); } catch (x) { fail(x); } });
+    $("#skipBtn", root)?.addEventListener("click", async () => { try { await PATCH(`/plan/${e.id}`, { status: e.status === "skipped" ? "planned" : "skipped" }); closeSheet(); refreshPlan(); } catch (x) { fail(x); } });
+    $("#removeBtn", root).addEventListener("click", async () => { try { await DEL(`/plan/${e.id}`); closeSheet(); toast("Removed"); refreshPlan(); } catch (x) { fail(x); } });
+  });
+}
+function dayBtn(d, cur) { const dt = parse(d); return `<button data-move="${d}" class="${d === cur ? "cur" : ""}">${DOW[dt.getDay()]}<b>${dt.getDate()}</b></button>`; }
+
+function openDayMenu(d, entries) {
+  const base = S.mode === "next7" ? S.anchor : weekStartOf(d);
+  const days = [...Array(7)].map((_, i) => addDays(base, i)).filter((x) => x !== d);
+  const n = entries.filter((e) => e.date === d).length;
+  openSheet(`
+    <h2>${fmtDay(d)}</h2><div class="sub">${n} meal${n === 1 ? "" : "s"} planned</div>
+    <div class="label">Swap the whole day with</div>
+    <div class="daygrid">${days.map((x) => `<button data-swapday="${x}">${DOW[parse(x).getDay()]}<b>${parse(x).getDate()}</b></button>`).join("")}</div>
+    <div class="actions">
+      ${S.status.ai ? `<button class="btn" id="fillDay">${ic("sparkle")} Suggest for this day</button>` : ""}
+      ${n ? `<button class="btn" id="dayList">${ic("cart")} Add this day to the list</button><button class="btn danger" id="clearDay">${ic("trash")} Clear this day</button>` : ""}
+    </div>`,
+  (root) => {
+    $$("[data-swapday]", root).forEach((b) => b.addEventListener("click", async () => {
+      try { await POST("/plan/swap-days", { a: d, b: b.dataset.swapday }); closeSheet(); toast(`Swapped ${fmtDay(d)} and ${fmtDay(b.dataset.swapday)}`); refreshPlan(); } catch (x) { fail(x); }
+    }));
+    $("#fillDay", root)?.addEventListener("click", () => openSuggestSheet({ start: d, days: 1 }));
+    $("#dayList", root)?.addEventListener("click", (ev) => addPlanToList(ev.currentTarget, d, d));
+    $("#clearDay", root)?.addEventListener("click", async () => {
+      if (!(await askConfirm(`Remove all meals on ${fmtDay(d)}?`))) return;
+      try { for (const e of entries.filter((x) => x.date === d)) await DEL(`/plan/${e.id}`); closeSheet(); refreshPlan(); } catch (x) { fail(x); }
+    });
+  });
+}
+
+function openWeekMenu(entries) {
+  openSheet(`
+    <h2>${fmtDay(S.weekStart)} – ${fmtDay(addDays(S.weekStart, 6))}</h2>
+    <div class="actions">
+      <button class="btn" id="copyLast">${ic("copy")} Copy the previous 7 days into these days</button>
+      <button class="btn" id="copyNext" ${entries.length ? "" : "disabled"}>${ic("copy")} Copy these days to the following 7 days</button>
+      <button class="btn danger" id="clearWeek" ${entries.length ? "" : "disabled"}>${ic("trash")} Clear this week</button>
+    </div>`,
+  (root) => {
+    $("#copyLast", root).addEventListener("click", async () => {
+      try { const r = await POST("/plan/copy-week", { from_start: addDays(S.weekStart, -7), to_start: S.weekStart }); closeSheet(); toast(`Copied ${r.copied} meals`); refreshPlan(); } catch (x) { fail(x); }
+    });
+    $("#copyNext", root).addEventListener("click", async () => {
+      try { const r = await POST("/plan/copy-week", { from_start: S.weekStart, to_start: addDays(S.weekStart, 7) }); closeSheet(); toast(`Copied ${r.copied} meals to the following week`); } catch (x) { fail(x); }
+    });
+    $("#clearWeek", root).addEventListener("click", async () => {
+      if (!(await askConfirm("Remove every meal planned this week?"))) return;
+      try { for (const e of entries) await DEL(`/plan/${e.id}`); closeSheet(); refreshPlan(); } catch (x) { fail(x); }
+    });
+  });
+}
+
+async function addPlanToList(btn, start, end) {
+  await busy(btn, async () => {
+    try { const r = await POST("/shopping/from-plan", { start, end }); shopToast(r); updateBadge(r.items); closeSheet(); } catch (e) { fail(e); }
+  });
+}
+function shopToast(r) {
+  const n = r.added + r.merged;
+  let msg = `${n} ingredient${n === 1 ? "" : "s"} added to the list`;
+  if (r.merged) msg += ` (${r.merged} combined with items already on it)`;
+  if (r.skipped?.length) msg += `. Skipped staples: ${r.skipped.slice(0, 4).join(", ")}${r.skipped.length > 4 ? "…" : ""}`;
+  toast(msg, 4500);
+}
+
+/* ---- AI suggestions */
+function openSuggestSheet(opts = {}) {
+  const o = { start: S.weekStart, days: 7, meals: null, options: 1, mode: "mix", ...opts };
+  const single = o.days === 1;
+  const ttl = o.replace ? `Replace ${esc(o.replace.title)}` : single ? `Ideas for ${fmtDay(o.start)}` : `Suggest meals for ${fmtDay(o.start)} – ${fmtDay(addDays(o.start, o.days - 1))}`;
+  openSheet(`
+    <h2>${ttl}</h2>
+    <div class="sub">${single ? "" : "Fills the empty slots on these days. "}Uses your preferences, ratings and what you've eaten lately.</div>
+    <div class="row" style="margin-bottom:10px">
+      <span class="seg" id="mode">
+        <button data-mode="mix" class="on">Mix</button><button data-mode="library">My recipes only</button><button data-mode="new">New ideas</button>
+      </span>
+    </div>
+    <input type="text" id="extra" placeholder="Anything else? e.g. 'cheap week', 'something with the leftover pumpkin'">
+    <div style="margin-top:12px"><button class="btn ai" id="go">Get suggestions</button></div>
+    <div id="results" style="margin-top:14px"></div>`,
+  (root) => {
+    $$("#mode button", root).forEach((b) => b.addEventListener("click", () => { $$("#mode button", root).forEach((x) => x.classList.toggle("on", x === b)); o.mode = b.dataset.mode; }));
+    const go = async (btn) => busy(btn, async () => {
+      try {
+        const r = await POST("/ai/suggest", { start: o.start, days: o.days, meals: o.meals, options: o.options, mode: o.mode, prompt: $("#extra", root).value, replace_ids: o.replace ? [o.replace.id] : [] });
+        showSuggestions(root, r, o);
+      } catch (e) { fail(e); }
+    }, "Thinking…");
+    $("#go", root).addEventListener("click", (e) => go(e.currentTarget));
+    $("#extra", root).addEventListener("keydown", (e) => e.key === "Enter" && go($("#go", root)));
+  });
+}
+function showSuggestions(root, r, o) {
+  const res = $("#results", root);
+  if (!r.suggestions.length) { res.innerHTML = `<div class="empty small">${esc(r.summary || "No suggestions.")}</div>`; return; }
+  const pickOne = o.options > 1;
+  res.innerHTML = `
+    ${r.summary ? `<div class="ai-note">${ic("sparkle")}<span>${esc(r.summary)}</span></div>` : ""}
+    ${r.suggestions.map((s, i) => `
+      <label class="sugg" data-i="${i}">
+        <input type="${pickOne ? "radio" : "checkbox"}" name="sg" ${pickOne ? (i === 0 ? "checked" : "") : "checked"}>
+        <div><div class="sd">${fmtDay(s.date)}${mealsOn().length > 1 || s.meal !== "dinner" ? " · " + esc(s.meal) : ""}</div>
+        <div class="st">${esc(s.title)} <span class="src-badge ${s.recipe_id ? "" : "new"}">${s.recipe_id ? "Your recipe" : "New idea"}</span></div>
+        ${s.description && !s.recipe_id ? `<div class="sr">${esc(s.description)}</div>` : ""}
+        <div class="sr">${esc(s.reason)}</div></div>
+      </label>`).join("")}
+    <div class="row" style="margin-top:12px"><button class="btn primary" id="accept">${o.replace ? "Use this" : pickOne ? "Add to plan" : "Add selected to plan"}</button><button class="btn" id="again">Try again</button></div>`;
+  $$(".sugg input", res).forEach((x) => x.addEventListener("change", () => $$(".sugg", res).forEach((l) => l.classList.toggle("off", !$("input", l).checked))));
+  $("#again", res).addEventListener("click", () => $("#go", root).click());
+  $("#accept", res).addEventListener("click", (ev) => busy(ev.currentTarget, async () => {
+    const chosen = $$(".sugg", res).filter((l) => $("input", l).checked).map((l) => r.suggestions[Number(l.dataset.i)]);
+    try {
+      for (const s of chosen) {
+        const body = { recipe_id: s.recipe_id || null, title: s.title, notes: s.recipe_id ? null : s.description || s.reason };
+        if (o.replace) await PATCH(`/plan/${o.replace.id}`, body);
+        else await POST("/plan", { date: s.date, meal: s.meal, ...body });
+      }
+      closeSheet();
+      toast(`Added ${chosen.length} meal${chosen.length === 1 ? "" : "s"}${chosen.some((s) => !s.recipe_id) ? " — tap a new idea to have the full recipe written" : ""}`, 4000);
+      await refreshPlan();
+    } catch (e) { fail(e); }
+  }));
+}
+
+/* ================================================================ RECIPES */
+let recipeFilter = { q: "", tag: "" };
+async function renderRecipes() {
+  const [recipes, tags] = await Promise.all([loadRecipes(true), GET("/tags")]);
+  view.innerHTML = `
+    <div class="pagehead"><h1>Recipes</h1><span class="muted">${recipes.length}</span><div class="spacer"></div><a class="btn" href="#/recipe/new">+ Write one</a></div>
+    <div class="card importbar">
+      <div class="lbl">${ic("link")} Import from a recipe website or a video (YouTube, TikTok, Instagram, Facebook)</div>
+      <input type="url" id="importUrl" placeholder="Paste a recipe or video link…" inputmode="url">
+      <button class="btn primary" id="importBtn">Import</button>
+      ${S.status.ai ? `<button class="btn ghost small" id="pasteBtn">${ic("edit")} or paste recipe text</button>` : ""}
+    </div>
+    <div class="row" style="margin-bottom:12px">
+      <input type="search" id="rq" placeholder="Search by name, tag or ingredient" value="${esc(recipeFilter.q)}" style="flex:1 1 240px">
+    </div>
+    <div class="chips tagchips" style="margin-bottom:16px">
+      <span class="chip ${recipeFilter.tag === "" ? "on" : ""}" data-tag="">All</span>
+      <span class="chip ${recipeFilter.tag === "__fav" ? "on" : ""}" data-tag="__fav">${ic("heart")} Favourites</span>
+      ${tags.slice(0, 18).map((t) => `<span class="chip ${recipeFilter.tag === t ? "on" : ""}" data-tag="${esc(t)}">${esc(t)}</span>`).join("")}
+    </div>
+    <div class="grid" id="rgrid"></div>`;
+  const draw = () => {
+    const q = recipeFilter.q.toLowerCase(), tag = recipeFilter.tag;
+    const list = recipes.filter((r) => (!q || r.title.toLowerCase().includes(q) || r.tags.some((t) => t.includes(q)) || r.ingredients.some((i) => i.toLowerCase().includes(q)))
+      && (!tag || (tag === "__fav" ? r.favourite : r.tags.includes(tag))));
+    $("#rgrid").innerHTML = list.length ? list.map((r) => `
+      <a class="card rcard" href="#/recipe/${r.id}">
+        <div class="img" style="${picStyle(r)}">${picText(r)}${r.favourite ? `<span class="fav">${ic("heart", "fill")}</span>` : ""}</div>
+        <div class="body"><div class="t">${esc(r.title)}</div>
+          <div class="m">${[mins(r.total_mins), r.times_cooked ? `had ${r.times_cooked}×, last ${ago(r.last_cooked)}` : "not had yet"].filter(Boolean).join(" · ")}</div>
+          ${roStars(r.rating)}</div>
+      </a>`).join("") : `<div class="empty" style="grid-column:1/-1">${ic("book")}<br>${recipes.length ? "Nothing matches that." : "No recipes yet. Paste a link from any recipe site above to import your first one."}</div>`;
+  };
+  draw();
+  $("#rq").addEventListener("input", (e) => { recipeFilter.q = e.target.value; draw(); });
+  $$("[data-tag]").forEach((c) => c.addEventListener("click", () => { recipeFilter.tag = c.dataset.tag; $$("[data-tag]").forEach((x) => x.classList.toggle("on", x === c)); draw(); }));
+  const doImport = () => importUrl($("#importUrl").value.trim(), $("#importBtn"));
+  $("#importBtn").addEventListener("click", doImport);
+  $("#importUrl").addEventListener("keydown", (e) => e.key === "Enter" && doImport());
+  $("#pasteBtn")?.addEventListener("click", openPasteSheet);
+}
+const VIDEO_RE = /(^|\.)(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|vimeo\.com|x\.com|twitter\.com|reddit\.com|v\.redd\.it|pinterest\.[a-z.]+|pin\.it|threads\.net)$/i;
+const isVideoUrl = (u) => { try { return VIDEO_RE.test(new URL(u).hostname); } catch { return false; } };
+const VIA = { AI: " (read by AI)", video: " from the video", captions: " from the video's captions", "the recipe page linked from the video": " from the recipe page linked in the video" };
+async function importUrl(url, btn) {
+  if (!/^https?:\/\//i.test(url)) return toast("Paste a full link starting with http");
+  const vid = isVideoUrl(url);
+  const run = async () => {
+    try {
+      const r = await POST("/recipes/import", { url });
+      toast(r.duplicate ? "You already have this one" : `Imported “${r.title}”${VIA[r.imported_with] || ""}`, 4000);
+      location.hash = `#/recipe/${r.id}`;
+    } catch (e) { fail(e); }
+  };
+  const label = vid ? "Watching the video… (up to a minute)" : "Importing…";
+  if (btn) await busy(btn, run, vid ? "Watching…" : "Importing…");
+  else { toast(label, 90000); await run(); }
+}
+function openPasteSheet() {
+  openSheet(`<h2>Paste a recipe</h2><div class="sub">From a message, an Instagram caption, a cookbook photo's text — AI will tidy it into a recipe.</div>
+    <textarea id="ptext" style="min-height:220px" autofocus></textarea>
+    <div style="margin-top:10px"><button class="btn ai" id="pgo">${ic("sparkle")} Save recipe</button></div>`,
+  (root) => $("#pgo", root).addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    try { const r = await POST("/recipes/import", { text: $("#ptext", root).value }); closeSheet(); location.hash = `#/recipe/${r.id}`; } catch (x) { fail(x); }
+  }, "Reading…")));
+}
+
+async function renderRecipe(id) {
+  const r = await GET(`/recipes/${id}`);
+  const qs = new URLSearchParams(location.hash.split("?")[1] || "");
+  const base = r.servings || null;
+  let servings = Number(qs.get("servings")) || base || S.prefs.household_size || 4;
+  view.innerHTML = `
+    <div class="row" style="margin-bottom:10px"><a class="btn ghost small" href="#/recipes">${ic("left")} Recipes</a><div class="spacer"></div>
+      <a class="btn small" href="#/recipe/${r.id}/edit">${ic("edit")} Edit</a><button class="btn small danger" id="del">${ic("trash")} Delete</button></div>
+    <div class="recipe-hero ${r.image_url ? "" : "noimg"}">
+      ${r.image_url ? `<div class="img" style="${picStyle(r)}"></div>` : ""}
+      <div>
+        <h1>${esc(r.title)}</h1>
+        ${r.source_url ? `<div class="small" style="margin-top:4px"><a href="${esc(r.source_url)}" target="_blank" rel="noopener">${ic("link")} ${isVideoUrl(r.source_url) ? "Watch the video on " : ""}${esc(new URL(r.source_url).hostname.replace(/^(www|m)\./, ""))}</a></div>` : ""}
+        <div class="meta">
+          ${r.prep_mins ? `<span>Prep ${mins(r.prep_mins)}</span>` : ""}${r.cook_mins ? `<span>Cook ${mins(r.cook_mins)}</span>` : ""}${r.total_mins ? `<span>Total ${mins(r.total_mins)}</span>` : ""}
+          ${base ? `<span>Serves ${base}</span>` : ""}
+        </div>
+        ${r.description ? `<p>${esc(r.description)}</p>` : ""}
+        <div class="row" style="margin:10px 0">${stars(r.rating)}<button class="btn small ${r.favourite ? "primary" : ""}" id="fav">${favLabel(r.favourite)}</button></div>
+        <div class="chips">${r.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
+        <p class="small muted">${r.times_cooked ? `Had ${r.times_cooked} time${r.times_cooked > 1 ? "s" : ""}, last ${ago(r.last_cooked)}.` : "Not had yet."}${r.next_planned ? ` Planned for ${fmtDay(r.next_planned)}.` : ""}</p>
+        <div class="row"><button class="btn primary" id="toPlan">${ic("calendar")} Add to plan</button><button class="btn" id="toList">${ic("cart")} Add to shopping list</button></div>
+      </div>
+    </div>
+    <div class="recipe-cols">
+      <div>
+        <div class="row"><h2>Ingredients</h2><div class="spacer"></div>
+          <span class="stepper"><button data-s="-1" aria-label="Fewer">−</button><span id="srv"></span><button data-s="1" aria-label="More">+</button></span></div>
+        <ul class="ings" id="ings"></ul>
+        <p class="small muted">Untick anything you already have before adding to the list.</p>
+      </div>
+      <div>
+        <h2>Method</h2>
+        <ol class="steps">${r.instructions.map((s) => `<li>${esc(s)}</li>`).join("") || "<p class='muted'>No steps saved.</p>"}</ol>
+        ${r.notes ? `<h3>Notes</h3><p style="white-space:pre-wrap">${esc(r.notes)}</p>` : ""}
+      </div>
+    </div>`;
+  const drawIngs = () => {
+    const f = base ? servings / base : 1;
+    $("#srv").textContent = `${servings} serves`;
+    const checked = $$("#ings input").map((x) => x.checked);
+    $("#ings").innerHTML = r.ingredients.map((l, i) => `<li><input type="checkbox" data-i="${i}" ${checked[i] === false ? "" : "checked"}><span>${esc(scaleLine(l, f))}</span></li>`).join("");
+  };
+  drawIngs();
+  $$("[data-s]").forEach((b) => b.addEventListener("click", () => { servings = Math.max(1, servings + Number(b.dataset.s)); drawIngs(); }));
+  bindStars(view, async (v) => { try { await PATCH(`/recipes/${r.id}`, { rating: v }); } catch (e) { fail(e); } });
+  $("#fav").addEventListener("click", async (e) => {
+    r.favourite = !r.favourite;
+    e.currentTarget.classList.toggle("primary", r.favourite);
+    e.currentTarget.innerHTML = favLabel(r.favourite);
+    try { await PATCH(`/recipes/${r.id}`, { favourite: r.favourite }); } catch (x) { fail(x); }
+  });
+  $("#toList").addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    const lines = $$("#ings input").filter((x) => x.checked).map((x) => r.ingredients[Number(x.dataset.i)]);
+    try { const res = await POST("/shopping/from-recipe", { recipe_id: r.id, servings: base ? servings : null, lines }); shopToast(res); updateBadge(res.items); } catch (x) { fail(x); }
+  }));
+  $("#toPlan").addEventListener("click", () => openPlanPicker(r, servings));
+  $("#del").addEventListener("click", async () => {
+    if (!(await askConfirm(`Delete “${r.title}”? Planned meals keep their name.`, "Delete"))) return;
+    try { await DEL(`/recipes/${r.id}`); location.hash = "#/recipes"; } catch (e) { fail(e); }
+  });
+}
+function openPlanPicker(r, servings) {
+  const start = todayIso();
+  const days = [...Array(14)].map((_, i) => addDays(start, i));
+  let meal = mealsOn().includes("dinner") ? "dinner" : mealsOn()[0];
+  openSheet(`<h2>Add to plan</h2><div class="sub">${esc(r.title)} · ${servings} serves</div>
+    ${mealsOn().length > 1 ? `<div class="seg" id="mealSeg" style="margin-bottom:10px">${ORDERED_MEALS.filter((m) => mealsOn().includes(m)).map((m) => `<button data-m="${m}" class="${m === meal ? "on" : ""}">${MEAL_LABEL[m]}</button>`).join("")}</div>` : ""}
+    <div class="daygrid">${days.slice(0, 7).map((d) => `<button data-d="${d}">${DOW[parse(d).getDay()]}<b>${parse(d).getDate()}</b></button>`).join("")}</div>
+    <div class="daygrid" style="margin-top:4px">${days.slice(7).map((d) => `<button data-d="${d}">${DOW[parse(d).getDay()]}<b>${parse(d).getDate()}</b></button>`).join("")}</div>`,
+  (root) => {
+    $$("#mealSeg button", root).forEach((b) => b.addEventListener("click", () => { meal = b.dataset.m; $$("#mealSeg button", root).forEach((x) => x.classList.toggle("on", x === b)); }));
+    $$("[data-d]", root).forEach((b) => b.addEventListener("click", async () => {
+      try { await POST("/plan", { date: b.dataset.d, meal, recipe_id: r.id, servings }); closeSheet(); toast(`Added to ${fmtDay(b.dataset.d)}`); } catch (e) { fail(e); }
+    }));
+  });
+}
+
+function renderRecipeForm(r) {
+  const isNew = !r.id;
+  view.innerHTML = `
+    <div class="settings">
+      <div class="row" style="margin-bottom:10px"><a class="btn ghost small" href="${isNew ? "#/recipes" : `#/recipe/${r.id}`}">${ic("left")} Back</a></div>
+      <h1 style="margin-bottom:16px">${isNew ? "New recipe" : "Edit recipe"}</h1>
+      <form id="rf" class="card" style="padding:18px">
+        <label class="field"><span>Name</span><input type="text" name="title" required value="${esc(r.title)}"></label>
+        <div class="row" style="align-items:flex-start">
+          <label class="field" style="flex:1"><span>Serves</span><input type="number" name="servings" min="1" value="${esc(r.servings)}"></label>
+          <label class="field" style="flex:1"><span>Prep (min)</span><input type="number" name="prep_mins" min="0" value="${esc(r.prep_mins)}"></label>
+          <label class="field" style="flex:1"><span>Cook (min)</span><input type="number" name="cook_mins" min="0" value="${esc(r.cook_mins)}"></label>
+        </div>
+        <label class="field"><span>Ingredients</span><textarea name="ingredients" style="min-height:180px" placeholder="One per line, e.g.&#10;500g beef mince&#10;1 brown onion, diced">${esc(r.ingredients.join("\n"))}</textarea><small>One per line, quantity first. That's what lets them scale and merge on the shopping list.</small></label>
+        <label class="field"><span>Method</span><textarea name="instructions" style="min-height:180px" placeholder="One step per line">${esc(r.instructions.join("\n"))}</textarea></label>
+        <label class="field"><span>Tags</span><input type="text" name="tags" value="${esc(r.tags.join(", "))}" placeholder="e.g. italian, quick, kids love it"><small>Comma separated.</small></label>
+        <label class="field"><span>Description</span><input type="text" name="description" value="${esc(r.description)}"></label>
+        <label class="field"><span>Image link</span><input type="url" name="image_url" value="${esc(r.image_url)}"></label>
+        <label class="field"><span>Source link</span><input type="url" name="source_url" value="${esc(r.source_url)}"></label>
+        <label class="field"><span>Notes</span><textarea name="notes" placeholder="Tweaks, what the kids thought…">${esc(r.notes)}</textarea></label>
+        <div class="row"><button class="btn primary" type="submit">Save</button></div>
+      </form>
+    </div>`;
+  $("#rf").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const num = (k) => (f.get(k) ? Number(f.get(k)) : null);
+    const body = {
+      ...r,
+      title: f.get("title").trim(),
+      servings: num("servings"), prep_mins: num("prep_mins"), cook_mins: num("cook_mins"),
+      total_mins: (num("prep_mins") || 0) + (num("cook_mins") || 0) || r.total_mins || null,
+      ingredients: f.get("ingredients").split("\n").map((s) => s.trim()).filter(Boolean),
+      instructions: f.get("instructions").split("\n").map((s) => s.trim()).filter(Boolean),
+      tags: f.get("tags").split(",").map((s) => s.trim()).filter(Boolean),
+      description: f.get("description") || null, image_url: f.get("image_url") || null, source_url: f.get("source_url") || null, notes: f.get("notes") || null,
+    };
+    try {
+      const saved = isNew ? await POST("/recipes", body) : await PUT(`/recipes/${r.id}`, body);
+      location.hash = `#/recipe/${saved.id}`;
+    } catch (x) { fail(x); }
+  });
+}
+
+/* ================================================================ SHOPPING */
+let showDone = false;
+async function renderShopping() {
+  view.innerHTML = `
+    <div class="shop">
+      <div class="pagehead"><h1>Shopping list</h1><div class="spacer"></div>
+        ${S.status.ai ? `<button class="btn ai small" id="tidy">${ic("sparkle")} Tidy up</button>` : ""}
+        <button class="btn small" id="share">${ic("share")} Share</button>
+        <button class="btn icon small" id="more" aria-label="More">${ic("dots")}</button></div>
+      <div class="addrow"><input type="text" id="newItem" placeholder="Add an item, e.g. 2L milk"><button class="btn primary" id="addItem">Add</button></div>
+      <div id="list"></div>
+    </div>`;
+  const draw = (data) => {
+    S.shop = data;
+    updateBadge(data.items);
+    const open = data.items.filter((i) => !i.checked), done = data.items.filter((i) => i.checked);
+    const groups = {};
+    open.forEach((i) => (groups[i.category] ||= []).push(i));
+    const order = [...data.categories, ...Object.keys(groups).filter((c) => !data.categories.includes(c))];
+    $("#list").innerHTML = (open.length ? order.filter((c) => groups[c]).map((c) => `
+      <div class="card cat"><h3>${esc(c)}</h3>${groups[c].map(itemHtml).join("")}</div>`).join("")
+      : `<div class="empty">${ic("cart")}<br>${done.length ? "All done!" : "The list is empty. Add a recipe's ingredients from the Plan or Recipes tab, or type items above."}</div>`)
+      + (done.length ? `<div class="row" style="margin:18px 0 8px"><button class="btn ghost small" id="toggleDone">${ic(showDone ? "down" : "right")} In the trolley (${done.length})</button><div class="spacer"></div><button class="btn small" id="clearDone">Clear ticked</button></div>
+        ${showDone ? `<div class="card cat">${done.map(itemHtml).join("")}</div>` : ""}` : "");
+    $("#toggleDone")?.addEventListener("click", () => { showDone = !showDone; draw(S.shop); });
+    $("#clearDone")?.addEventListener("click", async () => draw(await POST("/shopping/clear", {})));
+  };
+  const itemHtml = (i) => `<div class="item ${i.checked ? "done" : ""}" data-iid="${i.id}"><span class="box">${i.checked ? ic("check") : ""}</span>
+    <span class="it">${esc(i.text)}${i.sources.length ? `<span class="src">for ${esc(i.sources.join(", "))}</span>` : ""}</span>
+    <button class="edit" data-edit="${i.id}" aria-label="Edit">${ic("edit")}</button></div>`;
+  $("#list").addEventListener("click", async (e) => {
+    const ed = e.target.closest("[data-edit]");
+    if (ed) return openItemSheet(S.shop.items.find((i) => i.id === Number(ed.dataset.edit)), draw);
+    const it = e.target.closest("[data-iid]");
+    if (!it) return;
+    const item = S.shop.items.find((i) => i.id === Number(it.dataset.iid));
+    item.checked = !item.checked;
+    it.classList.toggle("done", item.checked);
+    $(".box", it).innerHTML = item.checked ? ic("check") : "";
+    try { const d = await PATCH(`/shopping/${item.id}`, { checked: item.checked }); setTimeout(() => draw(d), 350); } catch (x) { fail(x); }
+  });
+  const add = async () => {
+    const v = $("#newItem").value.trim(); if (!v) return;
+    $("#newItem").value = "";
+    try { draw(await POST("/shopping/item", { text: v })); } catch (x) { fail(x); }
+    $("#newItem").focus();
+  };
+  $("#addItem").addEventListener("click", add);
+  $("#newItem").addEventListener("keydown", (e) => e.key === "Enter" && add());
+  $("#tidy")?.addEventListener("click", (e) => busy(e.currentTarget, async () => { try { draw(await POST("/shopping/ai-tidy")); toast("List tidied"); } catch (x) { fail(x); } }, "Tidying…"));
+  $("#share").addEventListener("click", () => shareList());
+  $("#more").addEventListener("click", () => openSheet(`<h2>Shopping list</h2><div class="actions">
+      <button class="btn" id="cAll">${ic("trash")} Clear the whole list</button></div>`, (root) => {
+    $("#cAll", root).addEventListener("click", async () => { if (!(await askConfirm("Clear every item on the list?", "Clear list"))) return; draw(await POST("/shopping/clear", { all: true })); closeSheet(); });
+  }));
+  draw(await GET("/shopping"));
+  S.poll = setInterval(async () => { if (!document.hidden && $("#sheetWrap").hidden) { try { draw(await GET("/shopping")); } catch { /* offline */ } } }, 15000);
+}
+function openItemSheet(i, draw) {
+  openSheet(`<h2>Edit item</h2>
+    <label class="field"><span>Item</span><input type="text" id="itext" value="${esc(i.text)}"></label>
+    <label class="field"><span>Section</span><select id="icat">${[...S.shop.categories, "Drinks", "Household"].filter((v, k, a) => a.indexOf(v) === k).map((c) => `<option ${c === i.category ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+    <div class="row"><button class="btn primary" id="isave">Save</button><div class="spacer"></div><button class="btn danger" id="idel">Delete</button></div>`,
+  (root) => {
+    $("#isave", root).addEventListener("click", async () => {
+      try { draw(await PATCH(`/shopping/${i.id}`, { text: $("#itext", root).value, category: $("#icat", root).value })); closeSheet(); } catch (x) { fail(x); }
+    });
+    $("#idel", root).addEventListener("click", async () => { try { draw(await DEL(`/shopping/${i.id}`)); closeSheet(); } catch (x) { fail(x); } });
+  });
+}
+async function shareList() {
+  const items = (S.shop?.items || []).filter((i) => !i.checked);
+  const groups = {};
+  items.forEach((i) => (groups[i.category] ||= []).push(i.text));
+  const text = Object.entries(groups).map(([c, l]) => `${c}\n${l.map((x) => "• " + x).join("\n")}`).join("\n\n");
+  if (navigator.share) { try { await navigator.share({ title: "Shopping list", text }); return; } catch { /* cancelled */ } }
+  try { await navigator.clipboard.writeText(text); toast("List copied"); } catch { toast("Couldn't copy"); }
+}
+function updateBadge(items) {
+  const n = (items || []).filter((i) => !i.checked).length;
+  const b = $("#shopBadge"); b.hidden = !n; b.textContent = n;
+}
+
+/* ================================================================ SETTINGS */
+async function renderSettings() {
+  const [p, hist] = [S.prefs, await GET("/history?limit=40")];
+  const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  view.innerHTML = `
+  <div class="settings">
+    <h1 style="margin-bottom:16px">Settings</h1>
+    <form id="pf">
+      <section class="card">
+        <h2>Household</h2>
+        <label class="field"><span>People to feed</span><input type="number" name="household_size" min="1" value="${esc(p.household_size)}"><small>Default servings when adding meals to the plan and shopping list.</small></label>
+        <label class="field"><span>Meals to plan</span><div class="chips" id="mealsChips">${ORDERED_MEALS.map((m) => `<span class="chip ${p.meals.includes(m) ? "on" : ""}" data-m="${m}">${MEAL_LABEL[m]}</span>`).join("")}</div></label>
+        <label class="field"><span>Week starts on</span><select name="week_start"><option value="monday" ${p.week_start === "monday" ? "selected" : ""}>Monday</option><option value="sunday" ${p.week_start === "sunday" ? "selected" : ""}>Sunday</option></select></label>
+      </section>
+      <section class="card">
+        <h2>Tastes &amp; needs</h2>
+        <p class="small muted" style="margin-top:-6px">Used by the AI suggestions. Plain words are fine.</p>
+        <label class="field"><span>Dietary needs</span><input type="text" name="dietary" value="${esc(p.dietary)}" placeholder="e.g. one of the kids is nut-free; no pork"></label>
+        <label class="field"><span>We love</span><input type="text" name="likes" value="${esc(p.likes)}" placeholder="e.g. tacos, curries, anything with haloumi"></label>
+        <label class="field"><span>We avoid</span><input type="text" name="dislikes" value="${esc(p.dislikes)}" placeholder="e.g. mushrooms, very spicy food, lamb"></label>
+        <label class="field"><span>Cuisines we enjoy</span><input type="text" name="cuisines" value="${esc(p.cuisines)}" placeholder="e.g. Italian, Thai, Mexican, Filipino"></label>
+        <label class="field"><span>Busy nights</span><div class="chips" id="busyChips">${weekdays.map((d) => `<span class="chip ${p.busy_nights.includes(d) ? "on" : ""}" data-d="${d}">${d.slice(0, 3)}</span>`).join("")}</div><small>Suggestions on these nights stay under the time below.</small></label>
+        <label class="field"><span>Max cooking time on busy nights (minutes)</span><input type="number" name="max_weeknight_mins" min="5" value="${esc(p.max_weeknight_mins)}"></label>
+        <label class="field"><span>Anything else the AI should know</span><textarea name="notes" placeholder="e.g. we like a fish night, Friday is homemade pizza, try to keep it budget-friendly">${esc(p.notes)}</textarea></label>
+      </section>
+      <section class="card">
+        <h2>Shopping list</h2>
+        <label class="field"><span>Pantry staples (never added to the list)</span><textarea name="staples" style="min-height:70px">${esc(p.staples)}</textarea><small>Comma separated. Anything here is skipped when a recipe's ingredients are added.</small></label>
+      </section>
+      <div class="row" style="margin-bottom:24px"><button class="btn primary" type="submit">Save settings</button></div>
+    </form>
+    <section class="card">
+      <h2>AI</h2>
+      ${S.status.ai ? `<p>Connected to Claude (<code>${esc(S.status.model)}</code>).</p>` : `<p>AI features are off. Add <code>ANTHROPIC_API_KEY</code> to the container's environment and restart it to turn on suggestions, AI import and list tidying.</p>`}
+    </section>
+    <section class="card">
+      <h2>Recent meals</h2>
+      ${hist.length ? `<ul class="hist">${hist.map((h) => `<li><span class="d">${fmtDay(h.date)}</span><span style="flex:1">${h.recipe_id ? `<a href="#/recipe/${h.recipe_id}">${esc(h.title)}</a>` : esc(h.title)}${h.status === "skipped" ? " <span class='muted'>(skipped)</span>" : ""}</span>${roStars(h.rating)}</li>`).join("")}</ul>` : `<p class="muted">Nothing yet. Past days on the plan show up here and feed into suggestions.</p>`}
+    </section>
+    <section class="card">
+      <h2>Backup</h2>
+      <p class="small muted">Everything lives in one SQLite file in the container's <code>/data</code> volume. You can also download it all as JSON.</p>
+      <a class="btn" href="/api/export" download>${ic("download")} Download backup</a>
+      <p class="small muted" style="margin-top:12px">Version ${esc(S.status.version)}</p>
+    </section>
+  </div>`;
+  $$("#mealsChips .chip, #busyChips .chip").forEach((c) => c.addEventListener("click", () => c.classList.toggle("on")));
+  $("#pf").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target);
+    const body = Object.fromEntries(f.entries());
+    body.household_size = Number(body.household_size) || 4;
+    body.max_weeknight_mins = Number(body.max_weeknight_mins) || 45;
+    body.meals = $$("#mealsChips .chip.on").map((c) => c.dataset.m);
+    if (!body.meals.length) body.meals = ["dinner"];
+    body.busy_nights = $$("#busyChips .chip.on").map((c) => c.dataset.d);
+    try { S.prefs = await PUT("/preferences", body); S.anchor = null; toast("Saved"); } catch (x) { fail(x); }
+  });
+}
+
+/* ================================================================ boot */
+async function boot() {
+  try {
+    [S.status, S.prefs] = await Promise.all([GET("/status"), GET("/preferences")]);
+  } catch (e) { view.innerHTML = `<div class="empty">Can't reach the server.<br><small>${esc(e.message)}</small></div>`; return; }
+  // Android share sheet → /share?url=…&text=…
+  if (location.pathname === "/share") {
+    const q = new URLSearchParams(location.search);
+    const found = [q.get("url"), q.get("text"), q.get("title")].join(" ").match(/https?:\/\/\S+/);
+    history.replaceState(null, "", "/#/recipes");
+    await route();
+    if (found) await importUrl(found[0]);
+    else toast("No link found in what was shared");
+  } else {
+    await route();
+  }
+  GET("/shopping").then((d) => updateBadge(d.items)).catch(() => {});
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && location.hash.startsWith("#/plan") && !drag) refreshPlan().catch(() => {}); });
+boot();

@@ -1,0 +1,21 @@
+services:
+  mealplanner:
+    # Pre-built by GitHub Actions on every push. `docker compose pull` fetches the latest;
+    # `docker compose up -d --build` builds from this folder instead.
+    image: ghcr.io/cespartero/recipemanager:latest
+    build: .
+    container_name: mealplanner
+    restart: unless-stopped
+    ports:
+      - "8085:8000"
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+      - TZ=Australia/Adelaide
+      # Video import: transcribe videos that have no captions (downloads a ~150 MB speech model on first use)
+      - TRANSCRIBE=${TRANSCRIBE:-on}
+      - WHISPER_MODEL=${WHISPER_MODEL:-base}
+      # Optional: cookies exported from your browser, for Instagram/Facebook videos that need a login
+      - YTDLP_COOKIES=/data/cookies.txt
+    volumes:
+      - ./data:/data

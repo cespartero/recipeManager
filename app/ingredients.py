@@ -1,0 +1,223 @@
+"""Turn free-text ingredient lines into (qty, unit, name) so they can be
+scaled, merged and grouped into supermarket sections."""
+import re
+from fractions import Fraction
+
+UNICODE_FRACTIONS = {
+    "½": "1/2", "⅓": "1/3", "⅔": "2/3", "¼": "1/4", "¾": "3/4", "⅕": "1/5",
+    "⅖": "2/5", "⅗": "3/5", "⅘": "4/5", "⅙": "1/6", "⅚": "5/6", "⅛": "1/8",
+    "⅜": "3/8", "⅝": "5/8", "⅞": "7/8", "⁄": "/",
+}
+
+# alias -> canonical unit
+UNITS = {
+    "g": "g", "gm": "g", "gms": "g", "gram": "g", "grams": "g", "gr": "g",
+    "kg": "kg", "kgs": "kg", "kilo": "kg", "kilos": "kg", "kilogram": "kg", "kilograms": "kg",
+    "ml": "ml", "mls": "ml", "millilitre": "ml", "millilitres": "ml", "milliliter": "ml", "milliliters": "ml",
+    "l": "l", "litre": "l", "litres": "l", "liter": "l", "liters": "l", "lt": "l",
+    "tsp": "tsp", "tsps": "tsp", "teaspoon": "tsp", "teaspoons": "tsp", "t": "tsp",
+    "tbsp": "tbsp", "tbsps": "tbsp", "tbs": "tbsp", "tablespoon": "tbsp", "tablespoons": "tbsp", "tbl": "tbsp", "T": "tbsp",
+    "cup": "cup", "cups": "cup", "c": "cup",
+    "oz": "oz", "ounce": "oz", "ounces": "oz",
+    "lb": "lb", "lbs": "lb", "pound": "lb", "pounds": "lb",
+    "clove": "clove", "cloves": "clove",
+    "can": "can", "cans": "can", "tin": "can", "tins": "can",
+    "bunch": "bunch", "bunches": "bunch",
+    "handful": "handful", "handfuls": "handful",
+    "pinch": "pinch", "pinches": "pinch",
+    "slice": "slice", "slices": "slice",
+    "packet": "packet", "packets": "packet", "pkt": "packet", "pkts": "packet", "pack": "packet", "packs": "packet",
+    "sprig": "sprig", "sprigs": "sprig",
+    "stalk": "stalk", "stalks": "stalk",
+    "head": "head", "heads": "head",
+    "jar": "jar", "jars": "jar",
+    "bottle": "bottle", "bottles": "bottle",
+    "sheet": "sheet", "sheets": "sheet",
+    "fillet": "fillet", "fillets": "fillet",
+    "rasher": "rasher", "rashers": "rasher",
+    "piece": "piece", "pieces": "piece",
+    "dash": "dash", "splash": "dash",
+}
+# Units we convert to a base for merging
+TO_BASE = {"kg": ("g", 1000), "l": ("ml", 1000)}
+
+PREP_WORDS = {
+    "chopped", "finely", "roughly", "diced", "sliced", "thinly", "minced", "crushed",
+    "grated", "fresh", "freshly", "large", "small", "medium", "peeled", "trimmed",
+    "halved", "quartered", "shredded", "torn", "cooked", "uncooked", "raw", "ground",
+    "softened", "melted", "beaten", "lightly", "packed", "extra", "optional",
+    "to", "taste", "serve", "for", "serving", "about", "approx", "approximately",
+    "of", "plus", "more", "boneless", "skinless", "x", "frozen", "dried", "rinsed", "drained",
+}
+# a few words that should keep their 's'
+KEEP_S = {"hummus", "couscous", "asparagus", "molasses", "swiss", "brussels", "lentils", "oats", "chips", "greens", "noodles", "peas", "beans", "chickpeas"}
+
+CATEGORIES = [
+    ("Fruit & Veg", [
+        "onion", "garlic", "tomato", "potato", "carrot", "celery", "capsicum", "pepper bell", "lettuce",
+        "spinach", "kale", "cucumber", "zucchini", "eggplant", "broccoli", "cauliflower", "cabbage",
+        "mushroom", "avocado", "lemon", "lime", "orange", "apple", "banana", "berries", "strawberr",
+        "blueberr", "grape", "pear", "mango", "pineapple", "ginger", "chilli", "chili", "coriander",
+        "cilantro", "parsley", "basil", "mint", "thyme", "rosemary", "dill", "chive", "spring onion",
+        "shallot", "leek", "pumpkin", "sweet potato", "corn", "bean sprout", "beans green", "green bean",
+        "snow pea", "asparagus", "rocket", "salad", "herbs", "bok choy", "pak choy", "beetroot", "radish",
+        "fennel", "squash", "lemongrass", "peas", "edamame",
+    ]),
+    ("Meat & Seafood", [
+        "chicken", "beef", "mince", "pork", "lamb", "bacon", "ham", "sausage", "steak", "prawn",
+        "shrimp", "salmon", "fish", "tuna", "barramundi", "snapper", "turkey", "chorizo", "prosciutto",
+        "salami", "veal", "duck", "squid", "calamari", "mussel", "scallop", "thigh", "breast", "fillet",
+    ]),
+    ("Dairy & Eggs", [
+        "milk", "cheese", "cheddar", "parmesan", "mozzarella", "feta", "haloumi", "halloumi", "ricotta",
+        "butter", "cream", "yoghurt", "yogurt", "egg", "sour cream", "creme fraiche", "mascarpone", "custard",
+    ]),
+    ("Bakery", ["bread", "roll", "bun", "wrap", "tortilla", "pita", "naan", "baguette", "croissant", "brioche", "sourdough"]),
+    ("Frozen", ["frozen", "ice cream", "peas frozen"]),
+    ("Herbs & Spices", [
+        "salt", "pepper", "cumin", "paprika", "turmeric", "cinnamon", "nutmeg", "oregano", "chilli flakes",
+        "chili powder", "curry powder", "garam masala", "coriander ground", "spice", "bay leaf", "bay leaves",
+        "cayenne", "clove ground", "cardamom", "allspice", "mixed herbs", "italian herbs", "five spice", "seasoning", "stock cube",
+    ]),
+    ("Pantry", [
+        "flour", "sugar", "rice", "pasta", "spaghetti", "penne", "noodle", "oil", "vinegar", "soy sauce",
+        "fish sauce", "oyster sauce", "stock", "broth", "tomato paste", "passata", "tinned", "canned",
+        "beans", "chickpea", "lentil", "coconut milk", "coconut cream", "honey", "maple", "mustard",
+        "mayonnaise", "ketchup", "tomato sauce", "sauce", "baking powder", "baking soda", "bicarb",
+        "yeast", "vanilla", "cocoa", "chocolate", "oats", "nuts", "almond", "cashew", "peanut", "sesame",
+        "breadcrumb", "panko", "cornflour", "cornstarch", "couscous", "quinoa", "stock powder", "curry paste",
+        "jam", "cereal", "crackers", "tahini", "sriracha", "hoisin", "worcestershire", "wine", "cous cous",
+    ]),
+]
+CATEGORY_ORDER = ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Other"]
+
+NUM = r"(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)"
+QTY_RE = re.compile(rf"^({NUM})(?:\s*(?:-|–|to)\s*({NUM}))?\s*")
+
+
+def _num(s: str) -> float:
+    s = s.strip()
+    if " " in s:
+        whole, frac = s.split(None, 1)
+        return float(whole) + float(Fraction(frac))
+    return float(Fraction(s))
+
+
+def _normalise(line: str) -> str:
+    for k, v in UNICODE_FRACTIONS.items():
+        line = re.sub(rf"(\d){k}", rf"\1 {v}", line)
+        line = line.replace(k, v)
+    line = re.sub(r"^[\s\-•*·▢□☐]+", "", line)
+    return re.sub(r"\s+", " ", line).strip()
+
+
+def make_key(name: str) -> str:
+    n = name.lower()
+    n = re.sub(r"\(.*?\)", " ", n)
+    n = re.sub(r"\b\d+(?:\.\d+)?\s*(?:g|kg|ml|l|oz|lb)\b", " ", n)
+    n = n.split(",")[0]
+    n = re.sub(r"[^a-z\s]", " ", n)
+    words = [w for w in n.split() if w not in PREP_WORDS and w != "and" and w != "or"]
+    out = []
+    for w in words:
+        if w in KEEP_S:
+            out.append(w)
+        elif w.endswith("ies") and len(w) > 4:
+            out.append(w[:-3] + "y")
+        elif w.endswith("oes") and len(w) > 4:
+            out.append(w[:-2])
+        elif w.endswith("s") and not w.endswith("ss") and len(w) > 3:
+            out.append(w[:-1])
+        else:
+            out.append(w)
+    return " ".join(out).strip() or name.lower().strip()
+
+
+def parse(line: str) -> dict:
+    """'1 ½ cups plain flour, sifted' -> {qty: 1.5, unit: 'cup', name: 'plain flour'}"""
+    original = line
+    line = _normalise(line)
+    qty = None
+    unit = None
+    m = QTY_RE.match(line)
+    rest = line
+    if m:
+        qty = _num(m.group(1))
+        rest = line[m.end():]
+        # "2 x 400g tins" -> qty 2, the size stays in the name
+        if re.match(r"^[x×]\s", rest, re.I):
+            rest = rest[2:].strip()
+            unit = "x"
+        else:
+            um = re.match(r"^([A-Za-z]+)\.?(?=\s|$)", rest)
+            if um:
+                word = um.group(1)
+                canon = UNITS.get(word) or UNITS.get(word.lower())
+                # single-letter units only when attached or clearly a unit ("500g", "1 l")
+                if canon and not (len(word) == 1 and word.lower() not in ("g", "l")):
+                    unit = canon
+                    rest = rest[um.end():].strip()
+    rest = re.sub(r"^of\s+", "", rest, flags=re.I)
+    name = re.sub(r"\s*\((?:[^)]*)\)", "", rest)  # drop "(about 2 cups)"
+    name = name.split(",")[0]
+    name = re.sub(r"\s+(?:to taste|to serve|for serving|for garnish|optional)\s*$", "", name, flags=re.I)
+    name = name.strip(" .;:-") or rest.strip() or original.strip()
+    if unit in TO_BASE and qty is not None:
+        base, factor = TO_BASE[unit]
+        qty, unit = qty * factor, base
+    return {"qty": qty, "unit": unit, "name": name, "key": make_key(name), "original": original.strip()}
+
+
+def categorise(key: str) -> str:
+    k = " " + key.lower() + " "
+    # specific overrides before generic matching
+    if "frozen" in k:
+        return "Frozen"
+    if re.search(r"\b(black|white) pepper\b|\bpeppercorn", k) or k.strip() in ("pepper", "salt", "salt pepper"):
+        return "Herbs & Spices"
+    if re.search(r"\b(ground|powder|dried)\b", k) and not re.search(r"\b(beef|pork|chicken|lamb|turkey|almond)\b", k):
+        return "Herbs & Spices"
+    if re.search(r"\b(stock|broth|paste|sauce|tinned|canned|cans?|tins?)\b", k):
+        return "Pantry"
+    for cat, words in CATEGORIES:
+        for w in words:
+            if re.search(r"\b" + re.escape(w), k):
+                return cat
+    return "Other"
+
+
+def scale(qty: float | None, factor: float) -> float | None:
+    return None if qty is None else qty * factor
+
+
+def fmt_qty(qty: float | None) -> str:
+    if qty is None:
+        return ""
+    if abs(qty - round(qty)) < 0.01:
+        return str(int(round(qty)))
+    whole = int(qty)
+    frac = Fraction(qty - whole).limit_denominator(8)
+    if frac.denominator in (2, 3, 4, 8) and abs(float(frac) - (qty - whole)) < 0.02:
+        return (f"{whole} " if whole else "") + f"{frac.numerator}/{frac.denominator}"
+    return f"{qty:.1f}".rstrip("0").rstrip(".")
+
+
+def display(qty: float | None, unit: str | None, name: str) -> str:
+    if unit == "g" and qty and qty >= 1000:
+        qty, unit = qty / 1000, "kg"
+    if unit == "ml" and qty and qty >= 1000:
+        qty, unit = qty / 1000, "L"
+    parts = []
+    q = fmt_qty(qty)
+    if q:
+        parts.append(q)
+    if unit == "x":
+        parts.append("x")
+    elif unit:
+        glued = unit in ("g", "kg", "ml", "L")
+        if glued and parts:
+            parts[-1] += unit
+        else:
+            parts.append(unit + ("s" if qty and qty > 1 and unit in ("cup", "can", "clove", "bunch", "slice", "packet", "sprig", "stalk", "jar", "sheet", "fillet", "rasher", "piece", "head") else ""))
+    parts.append(name)
+    return " ".join(parts)
