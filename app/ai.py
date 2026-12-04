@@ -162,33 +162,49 @@ SUGGEST_SCHEMA = {
 }
 
 
-def suggest(slots: list[dict], prefs: dict, library: list[dict], history: list[dict], planned: list[dict], extra: str, mode: str, options: int = 1) -> dict:
-    mode_text = {
-        "library": "Only use recipes from the library (recipe_id must be set).",
-        "new": "Suggest new dishes the family has not had (recipe_id null).",
-    }.get(mode, "Mix it up: mostly library favourites the family rates well and has not had recently, plus one or two new ideas (recipe_id null) to try.")
-    prompt = f"""Plan meals for these empty slots:
+def suggest(slots: list[dict], prefs: dict, library: list[dict], history: list[dict], planned: list[dict], extra: str,
+            mode: str, options: int = 1, avoid: list[str] | None = None) -> dict:
+    """Ideas for the given slots. The caller enforces the mode and removes repeats; this asks clearly."""
+    avoid = avoid or []
+    if mode == "library":
+        source = (f"Recipe library (id, title, tags, rating out of 5, times cooked, last cooked, minutes):\n{json.dumps(library)}\n\n"
+                  "ONLY suggest recipes from this library. Every suggestion must have its recipe_id.")
+    elif mode == "new":
+        titles = [r["title"] for r in library]
+        source = ("ONLY suggest NEW dishes: every suggestion has recipe_id null, and must not be any of these recipes the "
+                  f"family already has, or close variations of them:\n{json.dumps(titles)}\n"
+                  "Give each a specific, appealing name and a one-line description. Range widely across cuisines and proteins.")
+    else:
+        source = (f"Recipe library (id, title, tags, rating out of 5, times cooked, last cooked, minutes):\n{json.dumps(library)}\n\n"
+                  "Mix it up: mostly library recipes the family rates well and hasn't had recently (with recipe_id), "
+                  "plus one or two new dishes to try (recipe_id null).")
+    per_slot = "one suggestion per slot" if options == 1 else f"{options} clearly different options per slot"
+    prompt = f"""Suggest meals for these slots:
 {json.dumps(slots)}
 
 Household preferences:
 {json.dumps(prefs, indent=1)}
 
-Recipe library (id, title, tags, rating out of 5, times cooked, last cooked, total minutes):
-{json.dumps(library)}
+{source}
 
-Recent history, newest first (date, meal, title, rating if given, status):
+Recent meals, newest first:
 {json.dumps(history)}
 
-Already planned around these dates (keep variety against these):
+Already planned around these dates:
 {json.dumps(planned)}
-
-{mode_text}
-Rules: {"one suggestion per slot." if options == 1 else f"give {options} clearly different options for each slot (different proteins/cuisines)."} Avoid repeating a dish eaten in the last 2 weeks or the same main protein two nights running.
-Respect dislikes and dietary needs strictly. Prefer quick meals on the household's busy nights.
-{('Extra request from the user: ' + extra) if extra else ''}"""
+{f"""
+Do NOT suggest any of these dishes (already suggested or recently eaten), nor close variations of them:
+{json.dumps(avoid)}
+""" if avoid else ""}
+Rules:
+- {per_slot}; every dish in your answer must be different from every other dish in it.
+- No dish eaten in the last 2 weeks, and not the same main protein on consecutive days.
+- Respect dislikes and dietary needs strictly. Keep busy nights within the quick-cooking limit.
+- A slot's day_note says what's happening that day (e.g. "appointment at 5", "office day"): fit the meal to it.
+{('- The user also asked: ' + extra) if extra else ''}"""
     return call_tool(
-        "You are a family meal planner for an Australian household. Be practical and varied.",
-        prompt, "propose_meals", "Propose a meal for each slot.", SUGGEST_SCHEMA, max_tokens=6000,
+        "You are a family meal planner for an Australian household. Be practical, varied and specific.",
+        prompt, "propose_meals", "Propose meals for the slots.", SUGGEST_SCHEMA, max_tokens=6000,
     )
 
 

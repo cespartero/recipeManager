@@ -43,7 +43,7 @@ def _slim_recipe(r: dict) -> dict:
 
 
 def _slim_entry(e: dict) -> dict:
-    keep = ("id", "date", "meal", "title", "recipe_id", "servings", "notes", "status", "rating", "total_mins")
+    keep = ("id", "date", "meal", "title", "recipe_id", "servings", "notes", "status", "rating", "total_mins", "listed_at")
     return {k: e.get(k) for k in keep if e.get(k) not in (None, "")}
 
 
@@ -70,7 +70,13 @@ def t_today(a):
 
 def t_get_plan(a):
     start, end = _week(a.get("start"), a.get("days"))
-    return {"start": start, "end": end, "meals": [_slim_entry(e) for e in _m().get_plan(start, end)]}
+    return {"start": start, "end": end, "meals": [_slim_entry(e) for e in _m().get_plan(start, end)],
+            "day_notes": _m().get_day_notes(start, end)}
+
+
+def t_set_day_note(a):
+    m = _m()
+    return m.put_day_note(a["date"], m.DayNoteIn(note=a.get("note") or ""))
 
 
 def t_add_meal(a):
@@ -163,7 +169,7 @@ def t_recipe_to_list(a):
 def t_plan_to_list(a):
     m = _m()
     start, end = _week(a.get("start"), a.get("days"))
-    res = m.from_plan(m.FromPlanIn(start=start, end=end))
+    res = m.from_plan(m.FromPlanIn(start=start, end=end, ids=a.get("entry_ids")))
     return {"recipes": res["recipes"], "added": res["added"], "merged": res["merged"], "skipped_staples": res["skipped"],
             **_slim_list(res, False)}
 
@@ -199,9 +205,11 @@ def _obj(props: dict, required: list[str] | None = None) -> dict:
 TOOLS = {
     "get_today": ("Today's date, the family name, and which meals the family plans. Call first if unsure of the date.",
                   _obj({}), t_today, True),
-    "get_meal_plan": ("The family's planned meals for a date range (default: 7 days from today). Each meal has an id used by other tools.",
+    "get_meal_plan": ("The family's planned meals and day notes for a date range (default: 7 days from today). Each meal has an id used by other tools.",
                       _obj({"start": DATE, "days": {"type": "integer", "minimum": 1, "maximum": 62, "description": "Number of days, default 7"}}),
                       t_get_plan, True),
+    "set_day_note": ("Set or clear the note shown on a day of the plan, e.g. 'Office day' or 'Appointment at 5'. Suggestions take it into account. Empty note clears it.",
+                     _obj({"date": DATE, "note": {"type": "string", "maxLength": 200}}, ["date"]), t_set_day_note, False),
     "add_meal": ("Plan a meal on a date: a library recipe (recipe_id from search_recipes) or free text (title, e.g. 'Leftovers', 'Tacos').",
                  _obj({"date": DATE, "meal": MEAL, "recipe_id": {"type": "integer"}, "title": {"type": "string"},
                        "servings": {"type": "integer", "minimum": 1}, "notes": {"type": "string"}}, ["date"]),
@@ -240,8 +248,10 @@ TOOLS = {
     "add_recipe_to_shopping_list": ("Add a library recipe's ingredients to the list, scaled to servings; pantry staples are skipped.",
                                     _obj({"recipe_id": {"type": "integer"}, "servings": {"type": "integer", "minimum": 1}}, ["recipe_id"]),
                                     t_recipe_to_list, False),
-    "add_plan_to_shopping_list": ("Add the ingredients for every planned recipe in a date range (default: next 7 days) to the list.",
-                                  _obj({"start": DATE, "days": {"type": "integer", "minimum": 1, "maximum": 31}}), t_plan_to_list, False),
+    "add_plan_to_shopping_list": ("Add the ingredients for planned recipes in a date range (default: next 7 days) to the list. "
+                                  "Pass entry_ids to add only some meals (get_meal_plan shows listed_at for meals already added).",
+                                  _obj({"start": DATE, "days": {"type": "integer", "minimum": 1, "maximum": 31},
+                                        "entry_ids": {"type": "array", "items": {"type": "integer"}}}), t_plan_to_list, False),
     "check_shopping_item": ("Tick an item off the shopping list (or untick it with checked=false).",
                             _obj({"item_id": {"type": "integer"}, "checked": {"type": "boolean"}}, ["item_id"]), t_check_item, False),
     "remove_shopping_item": ("Delete an item from the shopping list.", _obj({"item_id": {"type": "integer"}}, ["item_id"]), t_remove_item, False),

@@ -59,6 +59,7 @@
     shop: [],
     nextId: 1000,
     signedIn: true,
+    notes: {},
     families: [{ id: 1, name: "Espartero family", created_at: now() }, { id: 2, name: "Nguyen family", created_at: now() }],
     users: [
       { id: 1, username: "carlo", display_name: "Carlo", family_id: 1, is_admin: true, active: true, totp_enrolled: true, last_login: T, locked: false },
@@ -90,6 +91,7 @@
   P(wk(0), 6); P(wk(1), 3); P(wk(2), 8); P(wk(3), null, "Leftovers"); P(wk(4), 7); P(wk(5), null, "Prawn & chorizo paella", "planned", null, "One-pan Spanish rice with prawns, chorizo, capsicum and peas — new idea to try.");
   // next week
   P(wk(7), 1); P(wk(9), 4);
+  db.notes[wk(1)] = "Office day"; db.notes[wk(3)] = "Appointment at 5";
   db.plan.forEach((e) => { if (e.date < T && e.status === "planned" && e.recipe_id) e.status = "cooked"; });
 
   /* ---------- shopping helpers: a small copy of the server's parser */
@@ -138,6 +140,7 @@
     if (["g", "kg", "ml", "L"].includes(u)) return `${qs}${u} ${i.name}`;
     return [qs, u ? u + (q > 1 && ["cup", "can", "clove", "bunch", "packet"].includes(u) ? "s" : "") : "", i.name].filter(Boolean).join(" ");
   }
+  const label = (title, d) => { if (!d) return title; const x = new Date(d + "T00:00:00"); return `${title} · ${["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][x.getDay()]} ${x.getDate()} ${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][x.getMonth()]}`; };
   function addLines(lines, factor, source, skip = true) {
     const staples = db.prefs.staples.split(",").map((s) => parse(s).key).filter(Boolean);
     const res = { added: 0, merged: 0, skipped: [] };
@@ -184,6 +187,9 @@
 
   /* ---------- fake AI */
   const IDEAS = [
+    ["Prawn laksa", "Fragrant coconut curry noodle soup with prawns and tofu puffs."],
+    ["Greek lemon chicken traybake", "Chicken thighs, potatoes and olives roasted with lemon and oregano."],
+    ["Chickpea and spinach curry", "A quick vegetarian curry with coconut and garam masala."],
     ["Honey soy chicken drumsticks", "Sticky oven-baked drumsticks with rice and steamed greens."],
     ["Pumpkin & ricotta pasta bake", "Creamy roast pumpkin pasta bake with spinach and a crunchy cheesy top."],
     ["Pork & veg san choy bow", "Quick lettuce cups with savoury pork mince, water chestnuts and carrot."],
@@ -195,21 +201,27 @@
     const start = new Date(b.start + "T00:00:00");
     const meals = b.meals || db.prefs.meals;
     const filled = new Set(db.plan.filter((p) => !(b.replace_ids || []).includes(p.id)).map((p) => p.date + "|" + p.meal));
+    const only = b.only_slots ? new Set(b.only_slots) : null;
+    const avoid = new Set((b.avoid || []).map((t) => t.toLowerCase()));
     const slots = [];
-    for (let i = 0; i < (b.days || 7); i++) { const d = new Date(start); d.setDate(d.getDate() + i); for (const m of meals) if (!filled.has(iso(d) + "|" + m)) slots.push({ date: iso(d), meal: m, dow: d.getDay() }); }
+    for (let i = 0; i < (b.days || 7); i++) { const d = new Date(start); d.setDate(d.getDate() + i); for (const m of meals) if (!filled.has(iso(d) + "|" + m) && (!only || only.has(iso(d) + "|" + m))) slots.push({ date: iso(d), meal: m, dow: d.getDay() }); }
     if (!slots.length) return { suggestions: [], summary: "Every slot in that range already has a meal." };
-    const lib = db.recipes.map(stats).filter((r) => !r.last_cooked || r.last_cooked < day(-10)).sort((a, b) => (b.rating || 3) - (a.rating || 3));
+    const lib = db.recipes.map(stats).filter((r) => (!r.last_cooked || r.last_cooked < day(-10)) && !avoid.has(r.title.toLowerCase())).sort((a, b) => (b.rating || 3) - (a.rating || 3));
+    const ideas = IDEAS.filter(([t]) => !avoid.has(t.toLowerCase()));
+    const used = new Set();
     const out = []; let li = 0, ni = Math.floor(Math.random() * IDEAS.length);
     for (const s of slots) {
       const n = Math.max(1, b.options || 1);
       for (let k = 0; k < n; k++) {
-        const useNew = b.mode === "new" || (b.mode !== "library" && (k === n - 1 && n > 1 || (n === 1 && out.length % 3 === 2))) || !lib.length;
+        const useNew = b.mode === "new" || (b.mode !== "library" && (k === n - 1 && n > 1 || (n === 1 && out.length % 3 === 2))) || (!lib.length && b.mode !== "library");
+        if (b.mode === "library" && li >= lib.length) continue;
         const busy = ["Tuesday", "Thursday"].includes(["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][s.dow]);
-        if (useNew) { const [t, d] = IDEAS[ni++ % IDEAS.length]; out.push({ date: s.date, meal: s.meal, recipe_id: null, title: t, description: d, reason: "Something new that fits your favourite flavours" }); }
+        if (useNew) { if (!ideas.length || used.size >= ideas.length + lib.length) continue; let pick; do { pick = ideas[ni++ % ideas.length]; } while (used.has(pick[0]) && used.size < ideas.length); if (used.has(pick[0])) continue; used.add(pick[0]); const [t, d] = pick; out.push({ date: s.date, meal: s.meal, recipe_id: null, title: t, description: d, reason: "Something new that fits your favourite flavours" }); }
         else { const r = lib[li++ % lib.length]; out.push({ date: s.date, meal: s.meal, recipe_id: r.id, title: r.title, reason: busy && r.total_mins <= 35 ? `Quick (${r.total_mins} min) for a busy night` : r.rating >= 5 ? `Rated 5 stars and not had since ${r.last_cooked ? "a while" : "ever"}` : "Good variety against the rest of the week" }); }
       }
     }
-    return { suggestions: out, summary: "Balanced the week across chicken, beef, fish and a vegetarian night, kept Tuesday and Thursday under 35 minutes, and left out mushrooms and very spicy dishes. (Prototype: these are sample suggestions.)" };
+    const got = new Set(out.map((s) => s.date + "|" + s.meal));
+    return { unfilled: slots.filter((s) => !got.has(s.date + "|" + s.meal)).map((s) => s.date + "|" + s.meal), suggestions: out, summary: "Balanced the week across chicken, beef, fish and a vegetarian night, kept Tuesday and Thursday under 35 minutes, and left out mushrooms and very spicy dishes. (Prototype: these are sample suggestions.)" };
   }
   const genRecipe = (title, desc) => ({
     title, description: desc || null, servings: 4, prep_mins: 15, cook_mins: 25, total_mins: 40, tags: ["ai", "new"],
@@ -222,7 +234,7 @@
   async function handle(method, path, q, b) {
     const seg = path.split("/").filter(Boolean); // e.g. ["recipes","3"]
     const id = Number(seg[1]);
-    if (path === "/status") return { version: "1.1.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
+    if (path === "/status") return { version: "1.5.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
     if (path === "/auth/login") { await wait(500); if (!/^\d{6}$/.test(b.code || "")) throw [401, "That username and code don't match. (Prototype: any 6 digits work.)"]; db.signedIn = true; return { user: meUser() }; }
     if (path === "/auth/logout") { db.signedIn = false; return { ok: true }; }
     if (!db.signedIn) throw [401, "Please sign in."];
@@ -288,6 +300,7 @@
       const a = db.plan.find((p) => p.id === b.a), c = db.plan.find((p) => p.id === b.b);
       [a.date, c.date] = [c.date, a.date]; [a.meal, c.meal] = [c.meal, a.meal]; [a.position, c.position] = [c.position, a.position]; return { ok: true };
     }
+    if (path === "/plan/swap-days") { const na = db.notes[b.a], nb = db.notes[b.b]; delete db.notes[b.a]; delete db.notes[b.b]; if (na) db.notes[b.b] = na; if (nb) db.notes[b.a] = nb; }
     if (path === "/plan/swap-days") { db.plan.forEach((p) => { if (p.date === b.a) p.date = "__"; }); db.plan.forEach((p) => { if (p.date === b.b) p.date = b.a; }); db.plan.forEach((p) => { if (p.date === "__") p.date = b.b; }); return { ok: true }; }
     if (path === "/plan/copy-week") {
       const f = new Date(b.from_start + "T00:00:00"), t = new Date(b.to_start + "T00:00:00");
@@ -303,6 +316,8 @@
       if (b.rating && e.recipe_id) { const r = db.recipes.find((x) => x.id === e.recipe_id); if (r && !r.rating) r.rating = b.rating; }
       return entry(e);
     }
+    if (path === "/day-notes" && method === "GET") return Object.fromEntries(Object.entries(db.notes).filter(([d]) => d >= q.get("start") && d <= q.get("end")));
+    if (seg[0] === "day-notes") { const d = seg[1]; if ((b.note || "").trim()) db.notes[d] = b.note.trim(); else delete db.notes[d]; return { date: d, note: b.note || "" }; }
     if (path === "/history") return db.plan.filter((p) => p.date <= T).sort((a, b) => b.date.localeCompare(a.date)).slice(0, Number(q.get("limit") || 60));
     if (path === "/ai/suggest") { await wait(1400); return suggest(b); }
     if (path === "/ai/find-recipes") {
@@ -326,13 +341,16 @@
     if (path === "/shopping/item") return { ...addLines([b.text], 1, null, false), ...shopping() };
     if (path === "/shopping/from-recipe") {
       const r = db.recipes.find((x) => x.id === b.recipe_id);
-      return { ...addLines(b.lines || r.ingredients, b.servings && r.servings ? b.servings / r.servings : 1, r.title), ...shopping() };
+      const e = b.plan_entry_id && db.plan.find((p) => p.id === b.plan_entry_id);
+      if (e) e.listed_at = now();
+      return { ...addLines(b.lines || r.ingredients, b.servings && r.servings ? b.servings / r.servings : 1, label(r.title, e?.date)), ...shopping() };
     }
     if (path === "/shopping/from-plan") {
       const tot = { added: 0, merged: 0, skipped: [], recipes: 0 };
-      planRange(b.start, b.end).filter((e) => e.recipe_id).forEach((e) => {
+      planRange(b.start, b.end).filter((e) => e.recipe_id && (!b.ids || b.ids.includes(e.id))).forEach((e) => {
         const r = db.recipes.find((x) => x.id === e.recipe_id);
-        const res = addLines(r.ingredients, (e.servings || db.prefs.household_size) / (r.servings || 4), r.title);
+        db.plan.find((p) => p.id === e.id).listed_at = now();
+        const res = addLines(r.ingredients, (e.servings || db.prefs.household_size) / (r.servings || 4), label(r.title, e.date));
         tot.added += res.added; tot.merged += res.merged; tot.skipped.push(...res.skipped); tot.recipes++;
       });
       tot.skipped = [...new Set(tot.skipped)];

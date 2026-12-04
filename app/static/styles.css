@@ -370,3 +370,31 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .found details ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }
 @media (max-width: 760px) { .thumb.big { width: 72px; height: 72px; } }
 pre.code { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 12.5px; overflow-x: auto; white-space: pre; }
+
+/* ---------- header version, day notes, list picker, grouped list ---------- */
+.brand .bt { display: flex; flex-direction: column; line-height: 1.1; }
+.brand .bt small { font-size: 11px; font-weight: 600; opacity: .7; letter-spacing: .02em; }
+.daynote { display: flex; gap: 6px; align-items: flex-start; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: var(--butter-soft); color: var(--ink); padding: 6px 10px; font-size: 13px; font-weight: 600; cursor: pointer; line-height: 1.3; }
+.daynote .ic { width: 14px; height: 14px; flex: none; margin-top: 1px; color: #8a6a00; }
+.daynote.wide { border: 0; border-radius: 10px; margin: 0 0 10px; padding: 9px 12px; font-size: 14px; }
+:root[data-theme=dark] .daynote .ic { color: var(--butter); }
+.mnote { font-size: 11.5px; font-weight: 600; background: var(--butter-soft); border-radius: 5px; padding: 1px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 2px; }
+@media (max-width: 760px) { .mnote { font-size: 9.5px; padding: 0 3px; } }
+.onlist { display: inline-flex; align-items: center; gap: 3px; color: var(--basil); font-weight: 600; }
+:root[data-theme=dark] .onlist { color: #8fd3ad; }
+.onlist .ic { width: 12px !important; height: 12px !important; }
+.lprow { display: flex; gap: 12px; align-items: center; padding: 9px 4px; border-top: 1px solid var(--line); cursor: pointer; }
+.lprow:first-child { border-top: 0; }
+.lprow input { width: 20px; height: 20px; accent-color: var(--basil); flex: none; }
+.lprow b { display: block; line-height: 1.25; }
+.lpd { display: block; font-size: 12.5px; color: var(--muted); font-weight: 700; }
+.cathead { display: flex; align-items: center; gap: 8px; padding-right: 8px; }
+.cathead h3 { flex: 1; }
+.catday { color: var(--muted); font-weight: 600; }
+.findbtn { margin-top: 6px; padding-left: 0; }
+.inlinefind { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.inlinefind .ifq input { flex: 1 1 160px; min-height: 36px; font-size: 14px; }
+.ifr { display: flex; gap: 10px; padding: 8px 0; }
+.ifr .thumb { width: 56px; height: 56px; border-radius: 10px; font-size: 20px; }
+.ift { font-weight: 700; line-height: 1.25; }
+.sugg { cursor: pointer; }

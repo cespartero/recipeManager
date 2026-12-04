@@ -62,7 +62,7 @@ To build on the host instead of pulling: `docker compose -f docker-compose.yml -
 
 Set `ANTHROPIC_API_KEY` in `.env` and restart (`docker compose up -d`). Without a key the AI buttons are hidden and everything else still works.
 
-- **Suggest meals** fills the empty slots for a week, a day or a single meal. It uses your preferences, your ratings and the last ~80 meals. Choose "My recipes only", "New ideas" or a mix.
+- **Suggest meals** fills the empty slots from today onwards (a week, a day or a single meal), using your preferences, ratings, recent meals and day notes. "My recipes only" only ever suggests library recipes; "New ideas" never suggests anything already in your library or eaten recently; nothing repeats within a set. Untick the ones you don't want and **Replace unticked** asks again for just those, never repeating anything already shown. **Find recipes online** on a new idea shows real recipes right there; pick one and it's planned with that recipe.
 - **Find recipes online** searches recipe sites for a new-idea suggestion (or anything you type on the Recipes page) using Claude's web search. You see a few real recipes with photo, time and ingredients, then add the one you like to the library, straight into that day's plan if you came from the plan. If none suit, AI can write one instead. Web search costs about US$0.01 per search on top of normal usage, a few cents per idea; it's on by default for Anthropic API organisations (Console → Settings → Privacy if it's been turned off).
 - **AI import** handles pages with no standard recipe data, recipe text you paste in, and video links (below).
 - **Tidy up** merges duplicates on the shopping list and sorts it into supermarket sections.
@@ -92,7 +92,7 @@ The app is an [MCP](https://modelcontextprotocol.io) server, so AI tools such as
 
 To get a token: your name (top right) → **AI access (MCP)** → **New token**. The token is shown once; make one per tool so you can revoke them separately. A token acts as you: the AI sees and changes your family's plan, shopping list and preferences, plus the shared recipe library. It can't manage users or see other families. Disabling or deleting a user, or revoking the token, cuts it off immediately.
 
-Tools: `get_today`, `get_meal_plan`, `add_meal`, `update_meal`, `move_meal`, `swap_meals`, `remove_meal`, `search_recipes`, `get_recipe`, `import_recipe`, `find_recipes_online`, `suggest_meals`, `get_shopping_list`, `add_to_shopping_list`, `add_recipe_to_shopping_list`, `add_plan_to_shopping_list`, `check_shopping_item`, `remove_shopping_item`, `clear_checked_items`, `get_preferences`, `update_preferences`, `get_meal_history`.
+Tools: `get_today`, `get_meal_plan`, `set_day_note`, `add_meal`, `update_meal`, `move_meal`, `swap_meals`, `remove_meal`, `search_recipes`, `get_recipe`, `import_recipe`, `find_recipes_online`, `suggest_meals`, `get_shopping_list`, `add_to_shopping_list`, `add_recipe_to_shopping_list`, `add_plan_to_shopping_list`, `check_shopping_item`, `remove_shopping_item`, `clear_checked_items`, `get_preferences`, `update_preferences`, `get_meal_history`.
 
 `suggest_meals`, `find_recipes_online` and AI imports use your Anthropic key, so they count towards your Anthropic usage.
 
@@ -116,9 +116,9 @@ Your reverse proxy needs to pass the `Authorization` header through (most do by 
 
 ## Using it
 
-- **Plan**: switch between **Week** (Mon–Sun), **Next 7 days** (from today) and **Month**. Drag a meal to another day to move it, or onto another meal to swap them; on a phone, press and hold first. Tap a meal to move it, swap it, change it, rate it, or mark it cooked or skipped. In the month view on a phone, tap a day to see and change its meals. The ⋯ menu on a day swaps whole days, and the ⋯ menu at the top copies the previous 7 days.
+- **Plan**: switch between **Week** (Mon–Sun), **Next 7 days** (from today) and **Month**. Add a note to a day ("Office day", "Appointment at 5") from its ⋯ menu; suggestions take it into account. Drag a meal to another day to move it, or onto another meal to swap them; on a phone, press and hold first. Tap a meal to move it, swap it, change it, rate it, or mark it cooked or skipped. In the month view on a phone, tap a day to see and change its meals. The ⋯ menu on a day swaps whole days, and the ⋯ menu at the top copies the previous 7 days.
 - **Recipes**: paste a link to a recipe page or a video and press Import. Most recipe sites (RecipeTin Eats, taste.com.au, BBC Good Food and so on) import straight from the recipe data in the page.
-- **Shopping**: tap the cart on the week, a day, a meal or a recipe. Ingredients are scaled to servings and merged ("1 onion" + "1 onion" becomes "2 onion"). They're grouped by aisle, and pantry staples (set in Settings) are skipped. The list refreshes every 15 seconds, so two phones can shop together.
+- **Shopping**: tap the cart on the plan to choose which meals you're shopping for (meals already added to a list are marked and unticked, so separate shops stay separate), or add a single meal or recipe. Group the list **by aisle** or **by meal** (each planned meal with its day, with "Tick all"; an ingredient shared by two meals shows under both). Ingredients are scaled to servings and merged ("1 onion" + "1 onion" becomes "2 onion"). They're grouped by aisle, and pantry staples (set in Settings) are skipped. The list refreshes every 15 seconds, so two phones can shop together.
 - **Family settings**: household size, which meals to plan, likes, dislikes and busy nights. These shape the AI suggestions and are shared by everyone in the family.
 - **Admin** (app admin only): families and users.
 

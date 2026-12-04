@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from datetime import date, timedelta
 from typing import Optional
 
@@ -15,7 +16,7 @@ from .auth import family_id, me, require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -558,6 +559,9 @@ def swap_days(body: SwapDaysIn):
         c.execute("UPDATE plan_entries SET date = '__tmp__' WHERE family_id = ? AND date = ?", (fid, body.a))
         c.execute("UPDATE plan_entries SET date = ? WHERE family_id = ? AND date = ?", (body.a, fid, body.b))
         c.execute("UPDATE plan_entries SET date = ? WHERE family_id = ? AND date = '__tmp__'", (body.b, fid))
+        c.execute("UPDATE day_notes SET date = '__tmp__' WHERE family_id = ? AND date = ?", (fid, body.a))
+        c.execute("UPDATE day_notes SET date = ? WHERE family_id = ? AND date = ?", (body.a, fid, body.b))
+        c.execute("UPDATE day_notes SET date = ? WHERE family_id = ? AND date = '__tmp__'", (body.b, fid))
     return {"ok": True}
 
 
@@ -582,6 +586,28 @@ def copy_week(body: CopyWeekIn):
     return {"copied": len(rows)}
 
 
+@api.get("/day-notes")
+def get_day_notes(start: str, end: str):
+    rows = db.all_rows("SELECT date, note FROM day_notes WHERE family_id = ? AND date BETWEEN ? AND ?", (family_id(), start, end))
+    return {r["date"]: r["note"] for r in rows}
+
+
+class DayNoteIn(BaseModel):
+    note: str = ""
+
+
+@api.put("/day-notes/{d}")
+def put_day_note(d: str, body: DayNoteIn):
+    date.fromisoformat(d)
+    note = body.note.strip()[:200]
+    if note:
+        db.execute("INSERT INTO day_notes(family_id, date, note) VALUES(?,?,?) "
+                   "ON CONFLICT(family_id, date) DO UPDATE SET note = excluded.note", (family_id(), d, note))
+    else:
+        db.execute("DELETE FROM day_notes WHERE family_id = ? AND date = ?", (family_id(), d))
+    return {"date": d, "note": note}
+
+
 @api.get("/history")
 def history(limit: int = 60):
     return db.all_rows(
@@ -599,6 +625,25 @@ class SuggestIn(BaseModel):
     mode: str = "mix"  # mix | library | new
     replace_ids: list[int] = []
     options: int = 1
+    avoid: list[str] = []  # titles already shown, so "Try again" gives different dishes
+    only_slots: Optional[list[str]] = None  # "YYYY-MM-DD|meal": just these slots (the rest were kept)
+
+
+def _dish_key(title: str) -> str:
+    words = re.sub(r"[^a-z ]", " ", (title or "").lower()).split()
+    stop = {"and", "with", "the", "a", "of", "in", "easy", "quick", "best", "homemade", "simple", "style", "my", "our", "version"}
+    return " ".join(sorted(w.rstrip("s") for w in words if w not in stop))
+
+
+def _same_dish(a: str, b: str) -> bool:
+    ka, kb = _dish_key(a), _dish_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    sa, sb = set(ka.split()), set(kb.split())
+    small, big = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
+    return len(small) >= 2 and small <= big  # "chicken adobo" vs "filipino chicken adobo"
 
 
 @api.post("/ai/suggest")
@@ -609,33 +654,84 @@ def suggest(body: SuggestIn):
     end = start + timedelta(days=body.days - 1)
     planned = get_plan(start.isoformat(), end.isoformat())
     filled = {(e["date"], e["meal"]) for e in planned if e["id"] not in body.replace_ids}
+    wanted = set(body.only_slots) if body.only_slots else None
+    notes = get_day_notes(start.isoformat(), end.isoformat())
     slots = []
     for i in range(body.days):
         d = start + timedelta(days=i)
         for m in meals:
-            if (d.isoformat(), m) not in filled:
-                slots.append({"date": d.isoformat(), "weekday": d.strftime("%A"), "meal": m})
+            if (d.isoformat(), m) not in filled and (wanted is None or f"{d.isoformat()}|{m}" in wanted):
+                slot = {"date": d.isoformat(), "weekday": d.strftime("%A"), "meal": m}
+                if notes.get(d.isoformat()):
+                    slot["day_note"] = notes[d.isoformat()]
+                slots.append(slot)
     if not slots:
         return {"suggestions": [], "summary": "Every slot in that range already has a meal."}
-    lib = [
-        {"id": r["id"], "title": r["title"], "tags": r["tags"], "rating": r["rating"], "fav": r["favourite"] or None,
-         "times": r["times_cooked"], "last": r["last_cooked"], "mins": r["total_mins"]}
-        for r in list_recipes()
-    ]
+    recipes = list_recipes()
+    by_id = {r["id"]: r for r in recipes}
+    lib = [{"id": r["id"], "title": r["title"], "tags": r["tags"], "rating": r["rating"], "fav": r["favourite"] or None,
+            "times": r["times_cooked"], "last": r["last_cooked"], "mins": r["total_mins"]} for r in recipes]
+    if body.mode == "library" and not lib:
+        raise HTTPException(400, "Your recipe library is empty. Import some recipes, or choose Mix or New ideas.")
     hist = [{k: h[k] for k in ("date", "meal", "title", "rating", "status") if h[k]} for h in history(80)]
     around = get_plan((start - timedelta(days=3)).isoformat(), (end + timedelta(days=3)).isoformat())
     around = [{"date": e["date"], "meal": e["meal"], "title": e["title"]} for e in around if e["id"] not in body.replace_ids]
-    out = ai.suggest(slots, p, lib, hist, around, body.prompt, body.mode, max(1, min(body.options, 5)))
-    valid_ids = {r["id"] for r in lib}
-    slot_keys = {(s["date"], s["meal"]) for s in slots}
-    clean = []
-    for s in out.get("suggestions", []):
-        if (s.get("date"), s.get("meal")) not in slot_keys:
-            continue
-        if s.get("recipe_id") not in valid_ids:
+    recent = [h["title"] for h in hist if h.get("date", "") >= (date.fromisoformat(today()) - timedelta(days=14)).isoformat()]
+    avoid = list(dict.fromkeys([*body.avoid, *[a["title"] for a in around]]))
+    options = max(1, min(body.options, 5))
+    per_slot_target = options
+
+    def acceptable(s: dict, taken: list[str]) -> bool:
+        title = s.get("title") or ""
+        if s.get("recipe_id") not in by_id:
             s["recipe_id"] = None
-        clean.append(s)
-    return {"suggestions": clean, "summary": out.get("summary", "")}
+        if s["recipe_id"]:
+            s["title"] = title = by_id[s["recipe_id"]]["title"]
+        if body.mode == "new":
+            if s["recipe_id"] or any(_same_dish(title, r["title"]) for r in recipes):
+                return False
+        if body.mode == "library" and not s["recipe_id"]:
+            return False
+        if any(_same_dish(title, t) for t in taken):  # repeats within this answer, or already shown
+            return False
+        if not s["recipe_id"] and any(_same_dish(title, t) for t in recent):
+            return False
+        return True
+
+    chosen: list[dict] = []
+    summary = ""
+    need = slots
+    for attempt in range(3):  # follow-up calls fill only the slots an earlier answer got wrong
+        out = ai.suggest(need, p, lib, hist, around, body.prompt, body.mode, options, avoid=avoid + [c["title"] for c in chosen])
+        summary = summary or out.get("summary", "")
+        slot_keys = {(x["date"], x["meal"]) for x in need}
+        for s in out.get("suggestions", []):
+            key = (s.get("date"), s.get("meal"))
+            if key not in slot_keys:
+                continue
+            if sum(1 for c in chosen if (c["date"], c["meal"]) == key) >= per_slot_target:
+                continue
+            if acceptable(s, avoid + [c["title"] for c in chosen]):
+                chosen.append(s)
+        need = [x for x in slots if sum(1 for c in chosen if (c["date"], c["meal"]) == (x["date"], x["meal"])) < per_slot_target]
+        if not need:
+            break
+    if body.mode == "library" and need:
+        # still short: fill from the library directly, best-rated not had recently first
+        pool = sorted(recipes, key=lambda r: (-(r["rating"] or 3), r["last_cooked"] or ""))
+        for x in need:
+            for r in pool:
+                s = {"date": x["date"], "meal": x["meal"], "recipe_id": r["id"], "title": r["title"], "reason": "From your library"}
+                if acceptable(s, avoid + [c["title"] for c in chosen]):
+                    chosen.append(s)
+                    break
+    order = {(x["date"], x["meal"]): i for i, x in enumerate(slots)}
+    chosen.sort(key=lambda c: order.get((c["date"], c["meal"]), 0))
+    if not chosen:
+        summary = "Couldn't come up with anything new that fits. Try different words, or another mode."
+    unfilled = [f"{x['date']}|{x['meal']}" for x in slots
+                if sum(1 for c in chosen if (c["date"], c["meal"]) == (x["date"], x["meal"])) < per_slot_target]
+    return {"suggestions": chosen, "summary": summary, "unfilled": unfilled}
 
 
 # ================================================================ shopping list (per family)
@@ -704,19 +800,31 @@ class FromRecipeIn(BaseModel):
     recipe_id: int
     servings: Optional[int] = None
     lines: Optional[list[str]] = None  # subset chosen by the user
+    plan_entry_id: Optional[int] = None  # mark this planned meal as added to the list
 
 
-def _recipe_to_list(rid: int, servings: int | None, lines: list[str] | None = None) -> dict:
+def _meal_label(title: str, d: str | None) -> str:
+    """'Chicken adobo · Sat 6 Dec': which planned meal an item is for."""
+    if not d:
+        return title
+    dt = date.fromisoformat(d)
+    return f"{title} · {dt.strftime('%a')} {dt.day} {dt.strftime('%b')}"
+
+
+def _recipe_to_list(rid: int, servings: int | None, lines: list[str] | None = None, on: str | None = None) -> dict:
     r = db.one("SELECT * FROM recipes WHERE id = ?", (rid,))
     if not r:
         raise HTTPException(404, "Recipe not found")
     factor = (servings / r["servings"]) if servings and r["servings"] else 1
-    return _add_lines(lines if lines is not None else r["ingredients"], factor, r["title"])
+    return _add_lines(lines if lines is not None else r["ingredients"], factor, _meal_label(r["title"], on))
 
 
 @api.post("/shopping/from-recipe")
 def from_recipe(body: FromRecipeIn):
-    res = _recipe_to_list(body.recipe_id, body.servings, body.lines)
+    entry = _entry(body.plan_entry_id) if body.plan_entry_id else None
+    res = _recipe_to_list(body.recipe_id, body.servings, body.lines, on=entry["date"] if entry else None)
+    if body.plan_entry_id:
+        db.execute("UPDATE plan_entries SET listed_at = ? WHERE id = ? AND family_id = ?", (db.now(), body.plan_entry_id, family_id()))
     return {**res, **shopping()}
 
 
@@ -732,7 +840,8 @@ def from_plan(body: FromPlanIn):
     total = {"added": 0, "merged": 0, "skipped": [], "recipes": 0}
     hh = prefs().get("household_size")
     for e in entries:
-        res = _recipe_to_list(e["recipe_id"], e["servings"] or hh)
+        res = _recipe_to_list(e["recipe_id"], e["servings"] or hh, on=e["date"])
+        db.execute("UPDATE plan_entries SET listed_at = ? WHERE id = ?", (db.now(), e["id"]))
         total["added"] += res["added"]
         total["merged"] += res["merged"]
         total["skipped"] += res["skipped"]

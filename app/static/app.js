@@ -237,7 +237,8 @@ async function renderPlan(anchor) {
   const R = planRange(S.mode, S.anchor);
   S.weekStart = R.block;
   const blockEnd = addDays(R.block, 6);
-  const entries = await GET(`/plan?start=${R.start}&end=${R.end}`);
+  const [entries, notes] = await Promise.all([GET(`/plan?start=${R.start}&end=${R.end}`), GET(`/day-notes?start=${R.start}&end=${R.end}`)]);
+  S.notes = notes;
   const meals = ORDERED_MEALS.filter((m) => mealsOn().includes(m));
   const extraMeals = [...new Set(entries.map((e) => e.meal))].filter((m) => !meals.includes(m));
   const allMeals = [...meals, ...extraMeals];
@@ -254,8 +255,8 @@ async function renderPlan(anchor) {
     if (S.mode === "next7" && R.start !== t) nowBtn = "From today";
     prevLbl = "Previous 7 days"; nextLbl = "Next 7 days";
   }
-  const blockHasRecipes = entries.some((e) => e.recipe_id && e.date >= R.block && e.date <= blockEnd);
-  const listLbl = { week: "Add week to list", next7: "Add these 7 days to list", month: "Add next 7 days to list" }[S.mode];
+  const blockHasRecipes = entries.some((e) => e.recipe_id);
+  const listLbl = "Add to shopping list";
   const filled = entries.filter((e) => S.mode !== "month" || (e.date >= R.monthStart && e.date <= R.monthEnd)).length;
 
   view.innerHTML = `
@@ -270,11 +271,11 @@ async function renderPlan(anchor) {
     <span class="seg modeseg" id="modeSeg" role="tablist">${Object.entries(PLAN_MODES).map(([k, v]) => `<button role="tab" data-mode="${k}" class="${k === S.mode ? "on" : ""}" aria-selected="${k === S.mode}">${v}</button>`).join("")}</span>
     <div class="plan-actions">
       ${S.status.ai ? `<button class="btn ai" id="suggestWeek">${ic("sparkle")} Suggest meals</button>` : ""}
-      <button class="btn" id="weekToList" aria-label="${listLbl}" title="${listLbl} (${fmtDay(R.block)} – ${fmtDay(blockEnd)})" ${blockHasRecipes ? "" : "disabled"}>${ic("cart")}<span class="lbl"> ${listLbl}</span></button>
+      <button class="btn" id="weekToList" aria-label="${listLbl}" title="Choose which meals to shop for" ${blockHasRecipes ? "" : "disabled"}>${ic("cart")}<span class="lbl"> ${listLbl}</span></button>
       ${S.mode !== "month" ? `<button class="btn icon" id="weekMore" aria-label="More">${ic("dots")}</button>` : ""}
     </div>
   </div>
-  ${S.mode === "month" ? monthHtml(R, entries, allMeals, t) : weekHtml(R.start, entries, allMeals, t)}
+  ${S.mode === "month" ? monthHtml(R, entries, allMeals, t, notes) : weekHtml(R.start, entries, allMeals, t, notes)}
   <p class="hint">${filled ? `${filled} meal${filled > 1 ? "s" : ""} planned. ` : ""}${S.mode === "month" && innerWidth <= 760
     ? "Tap a day to see, add or change its meals."
     : `Drag a meal onto another day to move it, or onto another meal to swap them${"ontouchstart" in window ? " (press and hold to pick it up)" : ""}. Tap a meal for more options.`}</p>`;
@@ -298,12 +299,13 @@ async function renderPlan(anchor) {
   }));
   $$("[data-add]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); const [d, m] = b.dataset.add.split("|"); openAddSheet(d, m); }));
   $$("[data-daymenu]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); openDayMenu(b.dataset.daymenu, entries); }));
+  $$("[data-note]").forEach((b) => b.addEventListener("click", (ev) => { ev.stopPropagation(); openNoteSheet(b.dataset.note); }));
   $$("[data-cell]").forEach((c) => c.addEventListener("click", (ev) => {
     if (ev.target.closest(".entry") && innerWidth > 760) return;
     openDaySheet(c.dataset.cell, entries, allMeals);
   }));
   $("#suggestWeek")?.addEventListener("click", () => openSuggestSheet());
-  $("#weekToList").addEventListener("click", (e) => addPlanToList(e.currentTarget, R.block, blockEnd));
+  $("#weekToList").addEventListener("click", () => openListPicker(S.mode === "month" ? (t > R.monthStart && t <= R.monthEnd ? t : R.monthStart) : R.start, S.mode === "month" ? R.monthEnd : R.end));
   $("#weekMore")?.addEventListener("click", () => openWeekMenu(entries.filter((e) => e.date >= R.block && e.date <= blockEnd)));
   const byId = Object.fromEntries(entries.map((e) => [e.id, e]));
   $$(".entry").forEach((el) => {
@@ -319,14 +321,15 @@ async function renderPlan(anchor) {
   });
 }
 
-function weekHtml(start, entries, allMeals, t) {
+function weekHtml(start, entries, allMeals, t, notes = {}) {
   const days = [...Array(7)].map((_, i) => addDays(start, i));
   return `<div class="week" id="week">
     ${days.map((d) => {
       const dt = parse(d);
       return `<div class="day card ${d === t ? "today" : ""} ${d < t ? "past" : ""}" data-day="${d}">
         <div class="dayhead"><span class="dn"><span class="long">${DOW_LONG[dt.getDay()]}</span><span class="short">${DOW[dt.getDay()]}</span></span><span class="dd">${dt.getDate()} ${MON[dt.getMonth()]}</span>${d === t ? `<span class="todaypill">Today</span>` : ""}
-          <button class="btn ghost icon small" data-daymenu="${d}" aria-label="Day options">${ic("dots")}</button></div><div class="daybody">
+          <button class="btn ghost icon small" data-daymenu="${d}" aria-label="Day options">${ic("dots")}</button></div>
+        ${notes[d] ? `<button class="daynote" data-note="${d}" title="Edit note">${ic("edit")}<span>${esc(notes[d])}</span></button>` : ""}<div class="daybody">
         ${allMeals.map((m) => `
           <div class="slot" data-slot="${d}|${m}">
             ${allMeals.length > 1 ? `<div class="slot-label">${MEAL_LABEL[m] || m}</div>` : ""}
@@ -338,7 +341,7 @@ function weekHtml(start, entries, allMeals, t) {
   </div>`;
 }
 
-function monthHtml(R, entries, allMeals, t) {
+function monthHtml(R, entries, allMeals, t, notes = {}) {
   const days = [];
   for (let d = R.start; d <= R.end; d = addDays(d, 1)) days.push(d);
   const heads = [...Array(7)].map((_, i) => DOW[parse(addDays(R.start, i)).getDay()]);
@@ -349,6 +352,7 @@ function monthHtml(R, entries, allMeals, t) {
       const dayEntries = entries.filter((e) => e.date === d);
       return `<div class="mcell ${out ? "out" : ""} ${d === t ? "today" : ""} ${d < t ? "past" : ""}" data-cell="${d}" tabindex="0" aria-label="${fmtDay(d)}, ${dayEntries.length} meal${dayEntries.length === 1 ? "" : "s"}">
         <span class="mnum">${parse(d).getDate()}</span>
+        ${notes[d] ? `<span class="mnote" title="${esc(notes[d])}">${esc(notes[d])}</span>` : ""}
         ${allMeals.map((m) => `<div class="slot mslot" data-slot="${d}|${m}">${dayEntries.filter((e) => e.meal === m).map(miniHtml).join("")}</div>`).join("")}
       </div>`;
     }).join("")}
@@ -364,6 +368,7 @@ function openDaySheet(d, entries, allMeals) {
   const list = entries.filter((e) => e.date === d);
   openSheet(`
     <h2>${fmtDay(d)}</h2><div class="sub">${list.length ? `${list.length} meal${list.length === 1 ? "" : "s"} planned` : "Nothing planned yet"}</div>
+    <button class="daynote wide" data-dnote="${d}">${ic("edit")}<span>${S.notes?.[d] ? esc(S.notes[d]) : "Add a note for this day"}</span></button>
     ${allMeals.map((m) => `
       ${allMeals.length > 1 ? `<div class="label">${MEAL_LABEL[m] || m}</div>` : ""}
       ${list.filter((e) => e.meal === m).map((e) => `
@@ -378,14 +383,15 @@ function openDaySheet(d, entries, allMeals) {
     $$("[data-eid]", root).forEach((p) => p.addEventListener("click", () => openEntrySheet(list.find((e) => e.id === Number(p.dataset.eid)))));
     $$("[data-dadd]", root).forEach((b) => b.addEventListener("click", () => openAddSheet(d, b.dataset.dadd)));
     $("#dayOpts", root).addEventListener("click", () => openDayMenu(d, entries));
+    $("[data-dnote]", root).addEventListener("click", () => openNoteSheet(d));
   });
 }
 
 function entryHtml(e) {
   const thumb = e.recipe_id ? `<span class="thumb" style="${picStyle(e)}">${picText(e)}</span>`
     : e.notes ? `<span class="thumb idea">${ic("sparkle")}</span>` : `<span class="thumb free">${ic("pot")}</span>`;
-  const meta = [e.total_mins ? ic("clock") + mins(e.total_mins) : "", e.servings ? ic("users") + e.servings : "", !e.recipe_id && e.notes ? "New idea" : ""].filter(Boolean).join(" ");
-  return `<div class="entry ${e.status} ${e.recipe_id ? "" : "noref"}" data-id="${e.id}" tabindex="0">
+  const meta = [e.total_mins ? ic("clock") + mins(e.total_mins) : "", e.servings ? ic("users") + e.servings : "", !e.recipe_id && e.notes ? "New idea" : "", e.listed_at ? `<span class="onlist">${ic("cart")}on list</span>` : ""].filter(Boolean).join(" ");
+  return `<div class="entry ${e.status} ${e.recipe_id ? "" : "noref"} ${e.listed_at ? "listed" : ""}" data-id="${e.id}" tabindex="0" ${e.listed_at ? `title="Ingredients added to the shopping list"` : ""}>
     ${thumb}<div style="min-width:0"><div class="et">${esc(e.title)}</div>${meta ? `<div class="em">${meta}</div>` : ""}</div>${e.status === "cooked" ? `<span class="tick">${ic("check")}</span>` : ""}</div>`;
 }
 
@@ -565,7 +571,7 @@ function openEntrySheet(e) {
     <div class="row" style="margin-bottom:12px">
       ${e.recipe_id ? `<a class="btn primary" href="#/recipe/${e.recipe_id}?servings=${e.servings || hh}">${ic("book")} Open recipe</a>` : ""}
       ${!e.recipe_id && S.status.ai && !NOT_DISHES.test(e.title) ? `<button class="btn ai" id="findRecipe">${ic("sparkle")} Find recipes online</button>` : ""}
-      ${e.recipe_id ? `<button class="btn" id="toList">${ic("cart")} Add to list</button>` : ""}
+      ${e.recipe_id ? `<button class="btn" id="toList">${ic("cart")} ${e.listed_at ? "Add to list again" : "Add to list"}</button>` : ""}
     </div>
     <div class="label">Move to another day</div>
     <div class="daygrid">${weekDays.slice(0, 7).map((d) => dayBtn(d, e.date)).join("")}</div>
@@ -592,7 +598,7 @@ function openEntrySheet(e) {
     bindStars(root, async (v) => { try { await PATCH(`/plan/${e.id}`, { rating: v, status: "cooked" }); e.rating = v; toast("Thanks — that'll help future suggestions"); refreshPlan(); } catch (x) { fail(x); } });
     $("#toList", root)?.addEventListener("click", async (ev) => {
       await busy(ev.currentTarget, async () => {
-        try { const r = await POST("/shopping/from-recipe", { recipe_id: e.recipe_id, servings: e.servings || hh }); shopToast(r); updateBadge(r.items); } catch (x) { fail(x); }
+        try { const r = await POST("/shopping/from-recipe", { recipe_id: e.recipe_id, servings: e.servings || hh, plan_entry_id: e.id }); shopToast(r); updateBadge(r.items); closeSheet(); refreshPlan(); } catch (x) { fail(x); }
       });
     });
     $("#findRecipe", root)?.addEventListener("click", () => openFindSheet({ query: e.title, description: e.notes, entry: e }));
@@ -611,10 +617,11 @@ function openDayMenu(d, entries) {
   const days = [...Array(7)].map((_, i) => addDays(base, i)).filter((x) => x !== d);
   const n = entries.filter((e) => e.date === d).length;
   openSheet(`
-    <h2>${fmtDay(d)}</h2><div class="sub">${n} meal${n === 1 ? "" : "s"} planned</div>
+    <h2>${fmtDay(d)}</h2><div class="sub">${n} meal${n === 1 ? "" : "s"} planned${S.notes?.[d] ? ` · ${esc(S.notes[d])}` : ""}</div>
     <div class="label">Swap the whole day with</div>
     <div class="daygrid">${days.map((x) => `<button data-swapday="${x}">${DOW[parse(x).getDay()]}<b>${parse(x).getDate()}</b></button>`).join("")}</div>
     <div class="actions">
+      <button class="btn" id="dayNote">${ic("edit")} ${S.notes?.[d] ? "Edit the day's note" : "Add a note for this day"}</button>
       ${S.status.ai ? `<button class="btn" id="fillDay">${ic("sparkle")} Suggest for this day</button>` : ""}
       ${n ? `<button class="btn" id="dayList">${ic("cart")} Add this day to the list</button><button class="btn danger" id="clearDay">${ic("trash")} Clear this day</button>` : ""}
     </div>`,
@@ -623,7 +630,8 @@ function openDayMenu(d, entries) {
       try { await POST("/plan/swap-days", { a: d, b: b.dataset.swapday }); closeSheet(); toast(`Swapped ${fmtDay(d)} and ${fmtDay(b.dataset.swapday)}`); refreshPlan(); } catch (x) { fail(x); }
     }));
     $("#fillDay", root)?.addEventListener("click", () => openSuggestSheet({ start: d, days: 1 }));
-    $("#dayList", root)?.addEventListener("click", (ev) => addPlanToList(ev.currentTarget, d, d));
+    $("#dayList", root)?.addEventListener("click", () => openListPicker(d, d));
+    $("#dayNote", root).addEventListener("click", () => openNoteSheet(d));
     $("#clearDay", root)?.addEventListener("click", async () => {
       if (!(await askConfirm(`Remove all meals on ${fmtDay(d)}?`))) return;
       try { for (const e of entries.filter((x) => x.date === d)) await DEL(`/plan/${e.id}`); closeSheet(); refreshPlan(); } catch (x) { fail(x); }
@@ -653,11 +661,59 @@ function openWeekMenu(entries) {
   });
 }
 
-async function addPlanToList(btn, start, end) {
-  await busy(btn, async () => {
-    try { const r = await POST("/shopping/from-plan", { start, end }); shopToast(r); updateBadge(r.items); closeSheet(); } catch (e) { fail(e); }
+/* choose which planned meals to shop for */
+async function openListPicker(start, end) {
+  const t = todayIso();
+  const all = await GET(`/plan?start=${start}&end=${end}`);
+  const meals = all.filter((e) => e.recipe_id);
+  const pick = new Set(meals.filter((e) => !e.listed_at && e.date >= t).map((e) => e.id));
+  const range = start === end ? fmtDay(start) : `${fmtDay(start)} – ${fmtDay(end)}`;
+  openSheet(`
+    <h2>Add to shopping list</h2>
+    <div class="sub">${range}. Tick the meals you're shopping for now.</div>
+    ${meals.length ? `<div class="row" style="margin-bottom:6px"><button class="btn small ghost" id="lpAll">Tick all</button><button class="btn small ghost" id="lpNone">Untick all</button></div>
+    <div id="lpList">${meals.map((e) => `
+      <label class="lprow"><input type="checkbox" value="${e.id}" ${pick.has(e.id) ? "checked" : ""}>
+        <span class="thumb" style="${picStyle(e)}">${picText(e)}</span>
+        <span style="flex:1;min-width:0"><span class="lpd">${fmtDay(e.date)}${mealsOn().length > 1 ? " · " + esc(e.meal) : ""}</span><b>${esc(e.title)}</b>
+          ${e.listed_at ? `<span class="small onlist">${ic("cart")}already added ${ago(e.listed_at.slice(0, 10))}</span>` : e.date < t ? `<span class="small muted">in the past</span>` : ""}</span>
+      </label>`).join("")}</div>
+    <div class="row" style="margin-top:14px"><button class="btn primary" id="lpGo"></button></div>`
+      : `<p class="muted">No planned meals with recipes in this period.</p>`}
+    ${all.length > meals.length ? `<p class="small muted">${all.length - meals.length} meal${all.length - meals.length === 1 ? " has" : "s have"} no recipe (e.g. leftovers), so nothing to add.</p>` : ""}`,
+  (root) => {
+    if (!meals.length) return;
+    const boxes = () => $$("#lpList input", root);
+    const label = () => { const n = boxes().filter((b) => b.checked).length; const g = $("#lpGo", root); g.disabled = !n; g.innerHTML = `${ic("cart")} Add ${n} meal${n === 1 ? "" : "s"} to the list`; };
+    boxes().forEach((b) => b.addEventListener("change", label));
+    $("#lpAll", root).addEventListener("click", () => { boxes().forEach((b) => (b.checked = true)); label(); });
+    $("#lpNone", root).addEventListener("click", () => { boxes().forEach((b) => (b.checked = false)); label(); });
+    label();
+    $("#lpGo", root).addEventListener("click", (ev) => busy(ev.currentTarget, async () => {
+      const ids = boxes().filter((b) => b.checked).map((b) => Number(b.value));
+      try { const r = await POST("/shopping/from-plan", { start, end, ids }); shopToast(r); updateBadge(r.items); closeSheet(); refreshPlan(); } catch (e) { fail(e); }
+    }));
   });
 }
+
+/* a note on a day: "Office day", "Appointment at 5"… */
+function openNoteSheet(d) {
+  const cur = S.notes?.[d] || "";
+  openSheet(`
+    <h2>Note for ${fmtDay(d)}</h2>
+    <div class="sub">Shown on the plan, and meal suggestions take it into account.</div>
+    <form id="noteForm">
+      <input type="text" id="noteTxt" maxlength="200" value="${esc(cur)}" placeholder="e.g. Office day, appointment at 5" autofocus>
+      <div class="chips" style="margin:10px 0 14px">${["Office day", "Late home", "Sport after school", "Guests coming", "Eating out", "Busy evening"].map((x) => `<span class="chip" data-q="${x}">${x}</span>`).join("")}</div>
+      <div class="row"><button class="btn primary" type="submit">Save note</button>${cur ? `<button class="btn ghost danger" type="button" id="noteDel">${ic("trash")} Remove note</button>` : ""}</div>
+    </form>`, (root) => {
+    $$("[data-q]", root).forEach((c) => c.addEventListener("click", () => { const i = $("#noteTxt", root); i.value = i.value ? `${i.value}, ${c.dataset.q.toLowerCase()}` : c.dataset.q; i.focus(); }));
+    const save = async (note) => { try { await PUT(`/day-notes/${d}`, { note }); closeSheet(); await refreshPlan(); } catch (x) { fail(x); } };
+    $("#noteForm", root).addEventListener("submit", (e) => { e.preventDefault(); save($("#noteTxt", root).value); });
+    $("#noteDel", root)?.addEventListener("click", () => save(""));
+  });
+}
+
 function shopToast(r) {
   const n = r.added + r.merged;
   let msg = `${n} ingredient${n === 1 ? "" : "s"} added to the list`;
@@ -669,8 +725,13 @@ function shopToast(r) {
 /* ---- AI suggestions */
 function openSuggestSheet(opts = {}) {
   const o = { start: S.weekStart, days: 7, meals: null, options: 1, mode: "mix", ...opts };
+  // don't plan days that have already gone: start from today when the period has begun
+  const t = todayIso(), last = addDays(o.start, o.days - 1);
+  if (o.start < t && t <= last) { o.days = Math.round((parse(last) - parse(t)) / 864e5) + 1; o.start = t; }
   const single = o.days === 1;
   const ttl = o.replace ? `Replace ${esc(o.replace.title)}` : single ? `Ideas for ${fmtDay(o.start)}` : `Suggest meals for ${fmtDay(o.start)} – ${fmtDay(addDays(o.start, o.days - 1))}`;
+  // state kept across "Try again": what's on screen, everything shown so far, slots still empty
+  const st = { list: [], shown: [], unfilled: [], summary: "" };
   openSheet(`
     <h2>${ttl}</h2>
     <div class="sub">${single ? "" : "Fills the empty slots on these days. "}Uses your preferences, ratings and what you've eaten lately.</div>
@@ -680,39 +741,75 @@ function openSuggestSheet(opts = {}) {
       </span>
     </div>
     <input type="text" id="extra" placeholder="Anything else? e.g. 'cheap week', 'something with the leftover pumpkin'">
-    <div style="margin-top:12px"><button class="btn ai" id="go">Get suggestions</button></div>
+    <div style="margin-top:12px"><button class="btn ai" id="go">${ic("sparkle")} Get suggestions</button></div>
     <div id="results" style="margin-top:14px"></div>`,
   (root) => {
     $$("#mode button", root).forEach((b) => b.addEventListener("click", () => { $$("#mode button", root).forEach((x) => x.classList.toggle("on", x === b)); o.mode = b.dataset.mode; }));
-    const go = async (btn) => busy(btn, async () => {
+    const fetchSome = async (onlySlots) => {
+      const r = await POST("/ai/suggest", { start: o.start, days: o.days, meals: o.meals, options: o.options, mode: o.mode,
+        prompt: $("#extra", root).value, replace_ids: o.replace ? [o.replace.id] : [], avoid: st.shown, only_slots: onlySlots || null });
+      r.suggestions.forEach((s) => { s.picked = o.options === 1; st.shown.push(s.title); });
+      st.unfilled = r.unfilled || [];
+      st.summary = r.summary || st.summary;
+      return r.suggestions;
+    };
+    const go = (btn) => busy(btn, async () => {
+      try { st.list = await fetchSome(null); if (o.options > 1 && st.list[0]) st.list[0].picked = true; drawSuggestions(root, st, o, again); } catch (e) { fail(e); }
+    }, "Thinking…");
+    // replace only what isn't ticked, plus any empty slots; never repeat anything already shown
+    const again = (btn) => busy(btn, async () => {
       try {
-        const r = await POST("/ai/suggest", { start: o.start, days: o.days, meals: o.meals, options: o.options, mode: o.mode, prompt: $("#extra", root).value, replace_ids: o.replace ? [o.replace.id] : [] });
-        showSuggestions(root, r, o);
+        const keep = o.options > 1 ? [] : st.list.filter((s) => s.picked);
+        if (!keep.length) { st.list = await fetchSome(null); if (o.options > 1 && st.list[0]) st.list[0].picked = true; }
+        else {
+          const slots = [...new Set([...st.list.filter((s) => !s.picked).map((s) => `${s.date}|${s.meal}`), ...st.unfilled])];
+          if (!slots.length) return toast("Untick the ones you'd like replaced");
+          const fresh = await fetchSome(slots);
+          st.list = [...keep, ...fresh].sort((a, b) => (a.date + a.meal).localeCompare(b.date + b.meal));
+          if (!fresh.length) toast("No more new ideas for those — try different words or another mode", 4000);
+        }
+        drawSuggestions(root, st, o, again);
       } catch (e) { fail(e); }
     }, "Thinking…");
     $("#go", root).addEventListener("click", (e) => go(e.currentTarget));
     $("#extra", root).addEventListener("keydown", (e) => e.key === "Enter" && go($("#go", root)));
   });
 }
-function showSuggestions(root, r, o) {
+function drawSuggestions(root, st, o, again) {
   const res = $("#results", root);
-  if (!r.suggestions.length) { res.innerHTML = `<div class="empty small">${esc(r.summary || "No suggestions.")}</div>`; return; }
+  const list = st.list;
+  if (!list.length) { res.innerHTML = `<div class="empty small">${esc(st.summary || "No suggestions.")}</div>`; return; }
   const pickOne = o.options > 1;
+  const anyTicked = list.some((s) => s.picked);
+  const unticked = list.filter((s) => !s.picked).length + st.unfilled.length;
   res.innerHTML = `
-    ${r.summary ? `<div class="ai-note">${ic("sparkle")}<span>${esc(r.summary)}</span></div>` : ""}
-    ${r.suggestions.map((s, i) => `
-      <label class="sugg" data-i="${i}">
-        <input type="${pickOne ? "radio" : "checkbox"}" name="sg" ${pickOne ? (i === 0 ? "checked" : "") : "checked"}>
-        <div><div class="sd">${fmtDay(s.date)}${mealsOn().length > 1 || s.meal !== "dinner" ? " · " + esc(s.meal) : ""}</div>
-        <div class="st">${esc(s.title)} <span class="src-badge ${s.recipe_id ? "" : "new"}">${s.recipe_id ? "Your recipe" : "New idea"}</span></div>
+    ${st.summary ? `<div class="ai-note">${ic("sparkle")}<span>${esc(st.summary)}</span></div>` : ""}
+    ${!pickOne ? `<p class="small muted" style="margin:0 0 8px">Untick any you don't want, then <b>Try again</b> to replace just those.</p>` : ""}
+    ${list.map((s, i) => `
+      <div class="sugg ${s.picked ? "" : "off"}" data-i="${i}">
+        <input type="${pickOne ? "radio" : "checkbox"}" name="sg" ${s.picked ? "checked" : ""} aria-label="Choose ${esc(s.title)}">
+        <div style="flex:1;min-width:0"><div class="sd">${fmtDay(s.date)}${mealsOn().length > 1 || s.meal !== "dinner" ? " · " + esc(s.meal) : ""}</div>
+        <div class="st">${esc(s.title)} <span class="src-badge ${s.recipe_id ? "" : "new"}">${s.found ? "Recipe added" : s.recipe_id ? "Your recipe" : "New idea"}</span></div>
         ${s.description && !s.recipe_id ? `<div class="sr">${esc(s.description)}</div>` : ""}
-        <div class="sr">${esc(s.reason)}</div></div>
-      </label>`).join("")}
-    <div class="row" style="margin-top:12px"><button class="btn primary" id="accept">${o.replace ? "Use this" : pickOne ? "Add to plan" : "Add selected to plan"}</button><button class="btn" id="again">Try again</button></div>`;
-  $$(".sugg input", res).forEach((x) => x.addEventListener("change", () => $$(".sugg", res).forEach((l) => l.classList.toggle("off", !$("input", l).checked))));
-  $("#again", res).addEventListener("click", () => $("#go", root).click());
+        <div class="sr">${esc(s.reason)}</div>
+        ${!s.recipe_id && S.status.ai ? `<button class="btn small ghost findbtn" data-find="${i}">${ic("sparkle")} Find recipes online</button>` : ""}
+        <div class="inlinefind" id="if${i}" hidden></div></div>
+      </div>`).join("")}
+    ${st.unfilled.length && !pickOne ? `<p class="small muted">${st.unfilled.length} day${st.unfilled.length === 1 ? "" : "s"} still empty: <b>Try again</b> for more ideas.</p>` : ""}
+    <div class="row" style="margin-top:12px">
+      <button class="btn primary" id="accept" ${anyTicked ? "" : "disabled"}>${o.replace ? "Use this" : pickOne ? "Add to plan" : `Add ${list.filter((s) => s.picked).length} to plan`}</button>
+      <button class="btn" id="again" ${!pickOne && anyTicked && !unticked ? "disabled" : ""}>${ic("undo")} ${pickOne || !anyTicked ? "Try again" : unticked ? `Replace ${unticked} unticked` : "Untick any to replace"}</button>
+    </div>`;
+  $$(".sugg", res).forEach((row) => row.addEventListener("click", (e) => {
+    if (e.target.closest("button, a, input[type=search], .inlinefind")) return;
+    const s = list[Number(row.dataset.i)];
+    if (pickOne) list.forEach((x) => (x.picked = x === s)); else s.picked = !s.picked;
+    drawSuggestions(root, st, o, again);
+  }));
+  $$("[data-find]", res).forEach((b) => b.addEventListener("click", () => inlineFind(root, st, o, again, Number(b.dataset.find))));
+  $("#again", res).addEventListener("click", (e) => again(e.currentTarget));
   $("#accept", res).addEventListener("click", (ev) => busy(ev.currentTarget, async () => {
-    const chosen = $$(".sugg", res).filter((l) => $("input", l).checked).map((l) => r.suggestions[Number(l.dataset.i)]);
+    const chosen = list.filter((s) => s.picked);
     try {
       for (const s of chosen) {
         const body = { recipe_id: s.recipe_id || null, title: s.title, notes: s.recipe_id ? null : s.description || s.reason };
@@ -724,6 +821,39 @@ function showSuggestions(root, r, o) {
       await refreshPlan();
     } catch (e) { fail(e); }
   }));
+}
+/* find real recipes for one idea, right inside the suggestions */
+async function inlineFind(root, st, o, again, i) {
+  const s = st.list[i];
+  const box = $(`#if${i}`, root);
+  const run = async (q) => {
+    box.hidden = false;
+    box.innerHTML = `<form class="row ifq"><input type="search" value="${esc(q)}" aria-label="Search for"><button class="btn small" type="submit">Search</button></form>
+      <div class="finding"><span class="spinner"></span><span>Searching recipe sites… 15–30 seconds.</span></div>`;
+    $("form", box).addEventListener("submit", (e) => { e.preventDefault(); const v = $("input", box).value.trim(); if (v) run(v); });
+    try {
+      const r = await POST("/ai/find-recipes", { query: q, description: s.description || "", count: 3 });
+      if (!box.isConnected) return;
+      $(".finding", box).outerHTML = r.results.length ? r.results.map((h, k) => `
+        <div class="ifr">
+          <span class="thumb" style="${h.image_url ? `background-image:url('${esc(h.image_url)}')` : thumbStyle(h.title)}">${h.image_url ? "" : initial(h.title)}</span>
+          <div style="flex:1;min-width:0"><div class="fsite">${esc(h.site)}</div><div class="ift">${esc(h.title)}</div>
+            <div class="fm">${[h.total_mins ? mins(h.total_mins) : "", h.ingredient_count ? h.ingredient_count + " ingredients" : ""].filter(Boolean).join(" · ")}</div>
+            <div class="row" style="margin-top:4px"><button class="btn small primary" data-use="${k}">${h.library_id ? "Use this" : "Use this recipe"}</button><a class="btn small ghost" href="${esc(h.url)}" target="_blank" rel="noopener">${ic("link")} View</a></div></div>
+        </div>`).join("") : `<p class="small muted">Nothing found. Try other words.</p>`;
+      $$("[data-use]", box).forEach((b) => b.addEventListener("click", () => busy(b, async () => {
+        try {
+          const rec = await POST("/recipes/import", { url: r.results[Number(b.dataset.use)].url });
+          Object.assign(s, { recipe_id: rec.id, title: rec.title, found: true, picked: true, reason: `${s.reason} · recipe from ${r.results[Number(b.dataset.use)].site}` });
+          if (o.options > 1) st.list.forEach((x) => (x.picked = x === s));
+          toast(`“${rec.title}” added to your library`);
+          drawSuggestions(root, st, o, again);
+        } catch (x) { fail(x); }
+      }, "Adding…")));
+    } catch (x) { box.hidden = true; fail(x); }
+  };
+  if (!box.hidden) { box.hidden = true; return; }
+  run(s.title);
 }
 
 /* ---- real recipes from the web for an idea */
@@ -994,6 +1124,7 @@ function renderRecipeForm(r) {
 
 /* ================================================================ SHOPPING */
 let showDone = false;
+let shopGroup = (() => { try { return localStorage.getItem("shopGroup") || "aisle"; } catch { return "aisle"; } })();
 async function renderShopping() {
   view.innerHTML = `
     <div class="shop">
@@ -1002,6 +1133,7 @@ async function renderShopping() {
         <button class="btn small" id="share">${ic("share")} Share</button>
         <button class="btn icon small" id="more" aria-label="More">${ic("dots")}</button></div>
       <div class="addrow"><input type="text" id="newItem" placeholder="Add an item, e.g. 2L milk"><button class="btn primary" id="addItem">Add</button></div>
+      <div class="row" style="margin:-4px 0 12px"><span class="small muted">Group by</span><span class="seg" id="groupSeg"><button data-g="aisle" class="${shopGroup === "aisle" ? "on" : ""}">Aisle</button><button data-g="meal" class="${shopGroup === "meal" ? "on" : ""}">Meal</button></span></div>
       <div id="list"></div>
     </div>`;
   const draw = (data) => {
@@ -1009,28 +1141,50 @@ async function renderShopping() {
     updateBadge(data.items);
     const open = data.items.filter((i) => !i.checked), done = data.items.filter((i) => i.checked);
     const groups = {};
-    open.forEach((i) => (groups[i.category] ||= []).push(i));
-    const order = [...data.categories, ...Object.keys(groups).filter((c) => !data.categories.includes(c))];
-    $("#list").innerHTML = (open.length ? order.filter((c) => groups[c]).map((c) => `
-      <div class="card cat"><h3>${esc(c)}</h3>${groups[c].map(itemHtml).join("")}</div>`).join("")
+    let order;
+    if (shopGroup === "meal") {
+      // one group per planned meal; an ingredient shared by two meals shows in both
+      open.forEach((i) => (i.sources.length ? i.sources : ["Other items"]).forEach((src) => (groups[src] ||= []).push(i)));
+      const when = (k) => { const m = k.match(/· \w{3} (\d{1,2}) (\w{3})$/); return m ? `${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"].indexOf(m[2]).toString().padStart(2, "0")}${m[1].padStart(2, "0")}` : "99"; };
+      order = Object.keys(groups).sort((x, y) => (x === "Other items") - (y === "Other items") || when(x).localeCompare(when(y)) || x.localeCompare(y));
+    } else {
+      open.forEach((i) => (groups[i.category] ||= []).push(i));
+      order = [...data.categories, ...Object.keys(groups).filter((c) => !data.categories.includes(c))];
+    }
+    $("#list").innerHTML = (open.length ? order.filter((c) => groups[c]).map((c) => {
+      const [name, day] = c.split(" · ");
+      return `<div class="card cat"><div class="cathead"><h3>${shopGroup === "meal" ? `${esc(name)}${day ? ` <span class="catday">${esc(day)}</span>` : ""}` : esc(c)}</h3>
+        ${shopGroup === "meal" ? `<button class="btn small ghost" data-tickall="${esc(c)}">${ic("check")} Tick all</button>` : ""}</div>
+        ${groups[c].map((i) => itemHtml(i, c)).join("")}</div>`;
+    }).join("")
       : `<div class="empty">${ic("cart")}<br>${done.length ? "All done!" : "The list is empty. Add a recipe's ingredients from the Plan or Recipes tab, or type items above."}</div>`)
       + (done.length ? `<div class="row" style="margin:18px 0 8px"><button class="btn ghost small" id="toggleDone">${ic(showDone ? "down" : "right")} In the trolley (${done.length})</button><div class="spacer"></div><button class="btn small" id="clearDone">Clear ticked</button></div>
         ${showDone ? `<div class="card cat">${done.map(itemHtml).join("")}</div>` : ""}` : "");
     $("#toggleDone")?.addEventListener("click", () => { showDone = !showDone; draw(S.shop); });
     $("#clearDone")?.addEventListener("click", async () => draw(await POST("/shopping/clear", {})));
   };
-  const itemHtml = (i) => `<div class="item ${i.checked ? "done" : ""}" data-iid="${i.id}"><span class="box">${i.checked ? ic("check") : ""}</span>
-    <span class="it">${esc(i.text)}${i.sources.length ? `<span class="src">for ${esc(i.sources.join(", "))}</span>` : ""}</span>
+  const itemHtml = (i, group) => {
+    const others = shopGroup === "meal" ? i.sources.filter((s) => s !== group) : i.sources;
+    const src = shopGroup === "meal" ? (others.length ? `also for ${others.join(", ")} (amount is the total)` : "") : (i.sources.length ? `for ${i.sources.join(", ")}` : "");
+    return `<div class="item ${i.checked ? "done" : ""}" data-iid="${i.id}"><span class="box">${i.checked ? ic("check") : ""}</span>
+    <span class="it">${esc(i.text)}${src ? `<span class="src">${esc(src)}</span>` : ""}</span>
     <button class="edit" data-edit="${i.id}" aria-label="Edit">${ic("edit")}</button></div>`;
+  };
   $("#list").addEventListener("click", async (e) => {
+    const ta = e.target.closest("[data-tickall]");
+    if (ta) {
+      const ids = [...new Set($$(".item", ta.closest(".cat")).map((x) => Number(x.dataset.iid)))];
+      let d;
+      try { for (const id of ids) d = await PATCH(`/shopping/${id}`, { checked: true }); if (d) draw(d); toast(`Ticked ${ids.length} item${ids.length === 1 ? "" : "s"}`); } catch (x) { fail(x); }
+      return;
+    }
     const ed = e.target.closest("[data-edit]");
     if (ed) return openItemSheet(S.shop.items.find((i) => i.id === Number(ed.dataset.edit)), draw);
     const it = e.target.closest("[data-iid]");
     if (!it) return;
     const item = S.shop.items.find((i) => i.id === Number(it.dataset.iid));
     item.checked = !item.checked;
-    it.classList.toggle("done", item.checked);
-    $(".box", it).innerHTML = item.checked ? ic("check") : "";
+    $$(`[data-iid="${item.id}"]`).forEach((el) => { el.classList.toggle("done", item.checked); $(".box", el).innerHTML = item.checked ? ic("check") : ""; });
     try { const d = await PATCH(`/shopping/${item.id}`, { checked: item.checked }); setTimeout(() => draw(d), 350); } catch (x) { fail(x); }
   });
   const add = async () => {
@@ -1040,6 +1194,10 @@ async function renderShopping() {
     $("#newItem").focus();
   };
   $("#addItem").addEventListener("click", add);
+  $$("#groupSeg button").forEach((b) => b.addEventListener("click", () => {
+    shopGroup = b.dataset.g; try { localStorage.setItem("shopGroup", shopGroup); } catch { /* private mode */ }
+    $$("#groupSeg button").forEach((x) => x.classList.toggle("on", x === b)); draw(S.shop);
+  }));
   $("#newItem").addEventListener("keydown", (e) => e.key === "Enter" && add());
   $("#tidy")?.addEventListener("click", (e) => busy(e.currentTarget, async () => { try { draw(await POST("/shopping/ai-tidy")); toast("List tidied"); } catch (x) { fail(x); } }, "Tidying…"));
   $("#share").addEventListener("click", () => shareList());
@@ -1291,6 +1449,8 @@ async function showInvite(token) {
 }
 
 function renderUserButton() {
+  const v = $("#appVersion");
+  if (v && S.status?.version) v.textContent = `v${S.status.version}`;
   const b = $("#userBtn");
   if (!S.user) { b.hidden = true; return; }
   b.hidden = false;
@@ -1564,7 +1724,7 @@ async function startApp(hash) {
   if (pending && S.user.family_id) { location.hash = "#/recipes"; await importUrl(pending); }
 }
 async function boot() {
-  try { S.status = await GET("/status"); }
+  try { S.status = await GET("/status"); renderUserButton(); }
   catch (e) { view.innerHTML = `<div class="empty">Can't reach the server.<br><small>${esc(e.message)}</small></div>`; return; }
   // Android share sheet → /share?url=…&text=…  (kept until signed in)
   if (location.pathname === "/share") {

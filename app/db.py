@@ -103,9 +103,18 @@ CREATE TABLE IF NOT EXISTS plan_entries (
     notes TEXT,
     status TEXT NOT NULL DEFAULT 'planned',
     rating INTEGER,
+    listed_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_plan_family_date ON plan_entries(family_id, date);
+
+-- A family's note for a day, e.g. "Office day" or "Appointment at 5".
+CREATE TABLE IF NOT EXISTS day_notes (
+    family_id INTEGER NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    note TEXT NOT NULL,
+    PRIMARY KEY (family_id, date)
+);
 
 CREATE TABLE IF NOT EXISTS shopping_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,10 +157,20 @@ def _row(row: sqlite3.Row | None) -> dict | None:
     return d
 
 
+# Columns added after the first release: (table, column, definition). Applied on start-up if missing.
+MIGRATIONS = [
+    ("plan_entries", "listed_at", "TEXT"),  # when this meal's ingredients were last added to the shopping list
+]
+
+
 def init():
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     with connect() as c:
         c.executescript(SCHEMA)
+        for table, column, definition in MIGRATIONS:
+            cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 @contextmanager
