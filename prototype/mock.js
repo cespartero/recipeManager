@@ -63,7 +63,7 @@
     users: [
       { id: 1, username: "carlo", display_name: "Carlo", family_id: 1, is_admin: true, active: true, totp_enrolled: true, last_login: T, locked: false },
       { id: 2, username: "samantha", display_name: "Samantha", family_id: 1, is_admin: false, active: true, totp_enrolled: true, last_login: day(-2), locked: false },
-      { id: 3, username: "linh", display_name: "Linh", family_id: 2, is_admin: false, active: true, totp_enrolled: false, last_login: null, locked: false },
+      { id: 3, username: "linh", display_name: "Linh", family_id: 2, is_admin: false, active: true, totp_enrolled: false, last_login: null, locked: false, invite_state: "sent", invite_expires: day(1) },
     ],
   };
   // a sample QR (real app makes a fresh one per user)
@@ -73,7 +73,7 @@
       if (f) { const fx = finder(1, 1) ? x - 1 : finder(21, 1) ? x - 21 : x - 1, fy = finder(1, 21) ? y - 21 : y - 1; on = fx === 0 || fx === 6 || fy === 0 || fy === 6 || (fx >= 2 && fx <= 4 && fy >= 2 && fy <= 4); }
       else on = x > 0 && y > 0 && x < 28 && y < 28 && ((x * 7 + y * 13 + x * y) % 5 < 2);
       return on ? `<rect x="${x}" y="${y}" width="1" height="1"/>` : ""; }).join("") + "</svg>";
-  const enrol = (u) => ({ username: u.username, uri: "otpauth://totp/Meal%20Planner:" + u.username, secret: "JBSW Y3DP EHPK 3PXP", qr_svg: SAMPLE_QR });
+  const enrol = (u) => ({ username: u.username, display_name: u.display_name, uri: "otpauth://totp/Meal%20Planner:" + u.username, secret: "JBSW Y3DP EHPK 3PXP", qr_svg: SAMPLE_QR, invite: { url: "https://meals.example.com/invite/sample-link-for-" + u.username, expires_at: day(2), hours: 48, public_url_set: true } });
   const meUser = () => { const u = db.users[0]; return { ...u, family_name: db.families.find((f) => f.id === u.family_id)?.name }; };
   const overview = () => ({
     families: db.families.map((f) => ({ ...f, members: db.users.filter((u) => u.family_id === f.id).length, recipes: f.id === 1 ? db.recipes.length : 0, last_planned: f.id === 1 ? day(9) : null })),
@@ -227,7 +227,7 @@
     if (path === "/auth/logout") { db.signedIn = false; return { ok: true }; }
     if (!db.signedIn) throw [401, "Please sign in."];
     if (path === "/auth/me") return { user: meUser() };
-    if (path === "/admin/overview") return overview();
+    if (path === "/admin/overview") return { ...overview(), public_url: "https://meals.example.com" };
     if (path === "/admin/families" && method === "POST") { db.families.push({ id: db.nextId++, name: b.name, created_at: now() }); return {}; }
     if (seg[0] === "admin" && seg[1] === "families") { const fid = Number(seg[2]); if (method === "DELETE") { db.families = db.families.filter((f) => f.id !== fid); db.users.forEach((u) => u.family_id === fid && (u.family_id = null)); } else db.families.find((f) => f.id === fid).name = b.name; return { ok: true }; }
     if (path === "/admin/users" && method === "POST") { const u = { id: db.nextId++, username: b.username.toLowerCase(), display_name: b.display_name, family_id: b.family_id, is_admin: b.is_admin, active: true, totp_enrolled: false, last_login: null, locked: false }; db.users.push(u); return enrol(u); }

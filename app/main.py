@@ -136,6 +136,27 @@ def setup_confirm(body: SetupConfirmIn, request: Request, response: Response):
     return _me_payload(user["id"])
 
 
+@app.get("/api/invite/{token}")
+def invite_info(token: str):
+    """Public: what someone opening their invite link needs to add the authenticator."""
+    u = auth.invite_user(token)
+    fam = db.one("SELECT name FROM families WHERE id = ?", (u["family_id"],)) if u["family_id"] else None
+    return {"display_name": u["display_name"], "family_name": fam["name"] if fam else None, **auth.enrolment(u)}
+
+
+class InviteConfirmIn(BaseModel):
+    code: str
+
+
+@app.post("/api/invite/{token}/confirm")
+def invite_confirm(token: str, body: InviteConfirmIn, request: Request, response: Response):
+    u = auth.invite_user(token)
+    auth.verify(u["username"], body.code)
+    auth.use_invite(token)
+    auth.start_session(response, request, u["id"])
+    return _me_payload(u["id"])
+
+
 def _me_payload(uid: int) -> dict:
     u = db.one(auth.USER_SELECT + " WHERE u.id = ?", (uid,))
     return {"user": u}
@@ -737,7 +758,8 @@ def _clean_username(u: str) -> str:
 
 ADMIN_USERS = """
 SELECT u.id, u.username, u.display_name, u.family_id, f.name AS family_name, u.is_admin, u.active,
-       u.totp_enrolled, u.last_login, u.created_at, (u.locked_until > :now) AS locked
+       u.totp_enrolled, u.last_login, u.created_at, (u.locked_until > :now) AS locked,
+       (SELECT MAX(i.expires_at) FROM invites i WHERE i.user_id = u.id AND i.used_at IS NULL) AS invite_expires
 FROM users u LEFT JOIN families f ON f.id = u.family_id
 """
 
@@ -752,7 +774,9 @@ def admin_overview():
         "(SELECT MAX(date) FROM plan_entries p WHERE p.family_id = f.id) AS last_planned "
         "FROM families f ORDER BY lower(f.name)")
     users = db.all_rows(ADMIN_USERS + " ORDER BY lower(u.display_name)", {"now": db.now()})
-    return {"families": families, "users": users}
+    for u in users:
+        u["invite_state"] = None if u["totp_enrolled"] or not u["invite_expires"] else ("sent" if u["invite_expires"] > db.now() else "expired")
+    return {"families": families, "users": users, "public_url": auth.PUBLIC_URL or None}
 
 
 class FamilyIn(BaseModel):
@@ -790,8 +814,13 @@ class UserIn(BaseModel):
     is_admin: bool = False
 
 
+def _enrol_with_invite(uid: int, request: Request) -> dict:
+    u = db.one("SELECT * FROM users WHERE id = ?", (uid,))
+    return {**auth.enrolment(u), "display_name": u["display_name"], "invite": auth.create_invite(uid, request)}
+
+
 @api.post("/admin/users")
-def create_user(body: UserIn):
+def create_user(body: UserIn, request: Request):
     require_admin()
     username = _clean_username(body.username)
     if db.one("SELECT id FROM users WHERE username = ?", (username,)):
@@ -801,7 +830,7 @@ def create_user(body: UserIn):
     uid = db.execute(
         "INSERT INTO users(username, display_name, family_id, is_admin, totp_secret, created_at) VALUES(?,?,?,?,?,?)",
         (username, body.display_name.strip() or username, body.family_id, 1 if body.is_admin else 0, auth.new_secret(), db.now()))
-    return auth.enrolment(db.one("SELECT * FROM users WHERE id = ?", (uid,)))
+    return _enrol_with_invite(uid, request)
 
 
 def _admins_left_without(uid: int) -> int:
@@ -835,7 +864,7 @@ def update_user(uid: int, body: dict):
 
 
 @api.post("/admin/users/{uid}/reset-authenticator")
-def reset_authenticator(uid: int):
+def reset_authenticator(uid: int, request: Request):
     """New secret (the old authenticator entry stops working) and sign the user out everywhere."""
     require_admin()
     if not db.one("SELECT id FROM users WHERE id = ?", (uid,)):
@@ -843,7 +872,7 @@ def reset_authenticator(uid: int):
     db.execute("UPDATE users SET totp_secret = ?, totp_enrolled = 0, last_step = 0, failed_attempts = 0, locked_until = NULL WHERE id = ?",
                (auth.new_secret(), uid))
     auth.end_all_sessions(uid)
-    return auth.enrolment(db.one("SELECT * FROM users WHERE id = ?", (uid,)))
+    return _enrol_with_invite(uid, request)
 
 
 @api.delete("/admin/users/{uid}")

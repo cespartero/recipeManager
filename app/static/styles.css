@@ -348,3 +348,6 @@ details summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .tag.dark { background: var(--ink); color: var(--butter); }
 .tag.warn { background: var(--tomato-soft); color: var(--tomato); }
 .codein::placeholder { color: var(--line); font-weight: 600; }
+.linkbox input { font-size: 14px !important; background: var(--paper); }
+.warnnote { background: var(--tomato-soft); }
+.warnnote .ic { color: var(--tomato); }

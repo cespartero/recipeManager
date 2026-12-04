@@ -11,6 +11,10 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5-5}
       - TZ=${TZ:-Australia/Adelaide}
+      # The address people use to reach the app, e.g. https://meals.yourdomain. Used in invite links.
+      - PUBLIC_URL=${PUBLIC_URL:-}
+      # How long an invite link works
+      - INVITE_HOURS=${INVITE_HOURS:-48}
       # Video import: transcribe videos that have no captions (downloads a ~150 MB speech model on first use)
       - TRANSCRIBE=${TRANSCRIBE:-on}
       - WHISPER_MODEL=${WHISPER_MODEL:-base}

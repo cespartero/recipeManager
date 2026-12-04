@@ -9,6 +9,7 @@ import contextvars
 import hashlib
 import io
 import logging
+import os
 import secrets
 import time
 from datetime import datetime, timedelta
@@ -112,6 +113,47 @@ def verify(username: str, code: str) -> dict:
         "UPDATE users SET last_step = ?, failed_attempts = 0, locked_until = NULL, totp_enrolled = 1, last_login = ? WHERE id = ?",
         (step, db.now(), user["id"]))
     return user
+
+
+# ---------------------------------------------------------------- invite links
+
+INVITE_HOURS = int(os.environ.get("INVITE_HOURS", "48"))
+PUBLIC_URL = (os.environ.get("PUBLIC_URL") or "").strip().rstrip("/")
+
+
+def base_url(request: Request) -> str:
+    """Where people reach the app: PUBLIC_URL if set, else the address this request came in on."""
+    return PUBLIC_URL or str(request.base_url).rstrip("/")
+
+
+def create_invite(user_id: int, request: Request) -> dict:
+    """A new one-time link for this user. Any earlier unused link stops working."""
+    db.execute("DELETE FROM invites WHERE user_id = ?", (user_id,))
+    token = secrets.token_urlsafe(24)
+    expires = (datetime.now() + timedelta(hours=INVITE_HOURS)).isoformat(timespec="seconds")
+    db.execute("INSERT INTO invites(token_hash, user_id, created_at, expires_at) VALUES(?,?,?,?)",
+               (_hash(token), user_id, db.now(), expires))
+    return {"url": f"{base_url(request)}/invite/{token}", "expires_at": expires, "hours": INVITE_HOURS,
+            "public_url_set": bool(PUBLIC_URL)}
+
+
+def invite_user(token: str) -> dict:
+    """The user an unused, unexpired invite belongs to; 404 with a friendly message otherwise."""
+    row = db.one("SELECT * FROM invites WHERE token_hash = ?", (_hash(token),))
+    if not row:
+        raise HTTPException(404, "This invite link isn't valid. Ask the app admin for a new one.")
+    if row["used_at"]:
+        raise HTTPException(410, "This invite link has already been used. Sign in with your username and authenticator code.")
+    if row["expires_at"] < db.now():
+        raise HTTPException(410, "This invite link has expired. Ask the app admin for a new one.")
+    user = db.one("SELECT * FROM users WHERE id = ? AND active = 1", (row["user_id"],))
+    if not user:
+        raise HTTPException(404, "This invite link isn't valid. Ask the app admin for a new one.")
+    return user
+
+
+def use_invite(token: str):
+    db.execute("UPDATE invites SET used_at = ? WHERE token_hash = ?", (db.now(), _hash(token)))
 
 
 # ---------------------------------------------------------------- sessions

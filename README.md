@@ -31,7 +31,13 @@ Click **Deploy the stack**, then open `http://<docker-host>:8085`.
 
 **First run: create the admin.** The app asks for a one-time setup code. Find it in Portainer under **Containers → mealplanner → Logs**, in a box headed "FIRST-TIME SETUP". Enter it with your name, a username and your family's name, then scan the QR code with your authenticator app and enter the code it shows. Until this is done nobody can use the app, and the setup code changes each time the container restarts.
 
-**Add people.** Go to **Admin → New user**, choose their family, and have them scan the QR code on their phone. The QR code is shown once. If it's lost, use **Reset authenticator** to make a new one.
+**Set `PUBLIC_URL`** on the stack to the address people use to reach the app, for example `https://meals.yourdomain`. Invite links use it. Without it they use whatever address you're on, which won't work from outside your home if that's a local IP.
+
+**Add people.** Go to **Admin → New user** and choose their family. Then either:
+- **Send an invite link** (the default). Share or copy the message to them by text or WhatsApp. They open it on their phone and tap **Add to my authenticator app**, which opens Microsoft or Google Authenticator with Meal Planner filled in. They enter the code it shows and they're signed in. The link works once and expires after 48 hours (`INVITE_HOURS`). A new link cancels the old one.
+- **Set up now, in person**: they scan the QR code on your screen.
+
+If someone loses their phone or the link expires, use **Manage → New invite link** (or **Reset authenticator** for someone already set up), which also signs them out everywhere.
 
 **3. Updates.** Choose one:
 - **Automatic (recommended).** In the stack, turn on **GitOps updates → Webhook**, tick **Re-pull image**, and copy the webhook URL. In GitHub, go to the repo's **Settings → Secrets and variables → Actions → New repository secret**, name it `PORTAINER_WEBHOOK` and paste the URL. After each build, GitHub calls the webhook and Portainer redeploys with the new image. Portainer must be reachable from the internet for this (for example through your reverse proxy).
@@ -98,7 +104,7 @@ DB_PATH=./data/dev.db uvicorn app.main:app --reload
 ```
 
 - `app/main.py`: the API (FastAPI); every plan, list and preference query is scoped to the signed-in user's family
-- `app/auth.py`: authenticator sign-in (TOTP), sessions, lockout and first-run setup
+- `app/auth.py`: authenticator sign-in (TOTP), sessions, lockout, invite links and first-run setup
 - `app/ingredients.py`: ingredient parsing, scaling, merging and aisle categories
 - `app/importer.py`: recipe import from web pages (schema.org data via recipe-scrapers, with Claude as a fallback)
 - `app/video.py`: recipe import from video links (yt-dlp, captions or faster-whisper, ffmpeg frames, Claude)

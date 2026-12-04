@@ -1180,6 +1180,50 @@ function showEnrolStep(en, setupCode) {
   });
 }
 
+async function showInvite(token) {
+  signedOutShell(true);
+  let inv;
+  try { inv = await GET(`/invite/${encodeURIComponent(token)}`); }
+  catch (e) {
+    view.innerHTML = `<div class="authwrap"><div class="card authcard"><div class="authlogo">${ic("pot")}</div><h1>Invite link</h1>
+      <p>${esc(e.message)}</p><a class="btn primary wide" href="/">Go to sign in</a></div></div>`;
+    return;
+  }
+  const phone = matchMedia("(pointer:coarse)").matches;
+  view.innerHTML = `
+    <div class="authwrap"><form class="card authcard" id="inviteForm">
+      <div class="authlogo">${ic("pot")}</div>
+      <h1>Hi ${esc(inv.display_name)}</h1>
+      <p class="muted">You've been invited to Meal Planner${inv.family_name ? ` with <b>${esc(inv.family_name)}</b>` : ""}. You sign in with a code from an authenticator app instead of a password.</p>
+      <ol class="enrol">
+        <li>Install <b>Microsoft Authenticator</b> or <b>Google Authenticator</b> from your app store, if you don't have one.</li>
+        <li>${phone
+          ? `Tap this to add Meal Planner to it:<a class="btn primary wide" style="margin:10px 0 6px" href="${esc(inv.uri)}">${ic("plus")} Add to my authenticator app</a>
+             <details><summary>Didn't open the app?</summary><p class="small">In the authenticator app tap <b>+</b> → <b>Other account</b> → <b>Enter a setup key</b>. Account: <b>${esc(inv.username)}</b>, key: <code class="key">${esc(inv.secret)}</code>, time-based. Or scan this from another screen:</p><div class="qr">${inv.qr_svg}</div></details>`
+          : `In the authenticator app on your phone, tap <b>+</b> and scan this:<div class="qr">${inv.qr_svg}</div>
+             <details><summary>Can't scan? Enter the key instead</summary><p class="small">Account: <b>${esc(inv.username)}</b><br>Key: <code class="key">${esc(inv.secret)}</code><br>Type: time-based</p></details>`}</li>
+        <li>The app now shows <b>Meal Planner (${esc(inv.username)})</b> with a 6-digit code. Enter it here:</li>
+      </ol>
+      <label class="field"><span>Code</span>${codeInput()}</label>
+      <button class="btn primary wide" type="submit">Finish and sign in</button>
+      <p class="small muted" style="margin-top:14px">Next time, sign in with your username <b>${esc(inv.username)}</b> and a fresh code from the app.</p>
+    </form></div>`;
+  const form = $("#inviteForm");
+  bindCodeAutoSubmit(form);
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await busy($("button[type=submit]", form), async () => {
+      try {
+        await POST(`/invite/${encodeURIComponent(token)}/confirm`, { code: $("#code").value.replace(/\s/g, "") });
+        rememberUsername(inv.username);
+        history.replaceState(null, "", "/#/plan");
+        toast(`Welcome, ${inv.display_name}!`, 4000);
+        await startApp("#/plan");
+      } catch (x) { $("#code").value = ""; fail(x); }
+    }, "Checking…");
+  });
+}
+
 function renderUserButton() {
   const b = $("#userBtn");
   if (!S.user) { b.hidden = true; return; }
@@ -1213,6 +1257,7 @@ async function renderAdmin() {
   view.innerHTML = `
   <div class="settings admin">
     <div class="pagehead"><h1>Families &amp; users</h1></div>
+    ${data.public_url ? "" : `<p class="small muted" style="margin-top:-8px">Invite links use the address you're on now. Set <code>PUBLIC_URL</code> on the stack so they always use your public address.</p>`}
     <section class="card">
       <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Families</h2><div class="spacer"></div><button class="btn small primary" id="newFam">${ic("plus")} New family</button></div>
       <p class="small muted" style="margin-top:0">Each family has its own plan, shopping list, preferences and ratings. Everyone shares the recipe library.</p>
@@ -1227,7 +1272,7 @@ async function renderAdmin() {
           <div class="ainfo"><b>${esc(u.display_name)}</b> <span class="small muted">${esc(u.username)}</span>
             <span class="badges">${u.family_name ? `<span class="tag">${esc(u.family_name)}</span>` : `<span class="tag warn">No family</span>`}
             ${u.is_admin ? `<span class="tag dark">Admin</span>` : ""}${!u.active ? `<span class="tag warn">Disabled</span>` : ""}${u.locked ? `<span class="tag warn">Locked</span>` : ""}
-            ${!u.totp_enrolled ? `<span class="tag warn">Not signed in yet</span>` : ""}</span>
+            ${u.invite_state === "sent" ? `<span class="tag">Invite sent · expires ${esc(fmtDay(u.invite_expires.slice(0, 10)))}</span>` : u.invite_state === "expired" ? `<span class="tag warn">Invite expired</span>` : !u.totp_enrolled ? `<span class="tag warn">Not signed in yet</span>` : ""}</span>
             <span class="small muted">${u.last_login ? `Last signed in ${ago(u.last_login.slice(0, 10))}` : "Never signed in"}</span></div>
           <button class="btn small" data-user="${u.id}">${ic("edit")} Manage</button></li>`).join("")}</ul>
     </section>
@@ -1261,13 +1306,44 @@ function openFamilySheet(f, reload) {
   });
 }
 
+function inviteMessage(en, who) {
+  return `Hi ${who}, here's your invite to our Meal Planner: ${en.invite.url}\n\nOpen it on your phone. It works once and expires in ${en.invite.hours} hours.`;
+}
 function showEnrolment(en, who, reload) {
+  const inv = en.invite;
+  const where = (() => { try { return new URL(inv.url).host; } catch { return ""; } })();
+  const local = !inv.public_url_set && /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(where);
   openSheet(`
-    <h2>Set up ${esc(who)}'s authenticator</h2>
-    <div class="sub">Do this with ${esc(who)}, on their phone. This QR code is only shown now. If it's lost, reset the authenticator to get a new one.</div>
-    ${enrolHtml(en)}
-    <p class="small">Then ${esc(who)} signs in with username <b>${esc(en.username)}</b> and the code from the app.</p>
-    <div class="row"><button class="btn primary" data-close>Done</button></div>`);
+    <h2>Add ${esc(who)}</h2>
+    <span class="seg" id="enrolSeg" style="margin:6px 0 14px"><button data-v="link" class="on">Send an invite link</button><button data-v="now">Set up now, in person</button></span>
+    <div id="enrolLink">
+      <p style="margin-top:0">Send ${esc(who)} this link. They open it on their phone, add Meal Planner to their authenticator app and they're in. It works once and expires in ${inv.hours} hours.</p>
+      ${local ? `<div class="ai-note warnnote">${ic("ban")}<span>This link uses <b>${esc(where)}</b>, which only works on your home network. Set the <code>PUBLIC_URL</code> variable on the stack (e.g. <code>https://meals.yourdomain</code>) so links work from anywhere.</span></div>` : ""}
+      <div class="linkbox"><input type="text" readonly value="${esc(inv.url)}" id="invUrl" aria-label="Invite link"></div>
+      <div class="row" style="margin-top:10px">
+        ${navigator.share ? `<button class="btn primary" id="invShare">${ic("share")} Share invite</button>` : ""}
+        <button class="btn ${navigator.share ? "" : "primary"}" id="invCopy">${ic("copy")} Copy message</button>
+        <button class="btn ghost" id="invCopyLink">${ic("link")} Copy link only</button>
+      </div>
+      <p class="small muted">Anyone with the link can set up ${esc(who)}'s sign-in, so send it straight to them. A new link (Manage → New invite link) cancels this one.</p>
+    </div>
+    <div id="enrolNow" hidden>
+      <p style="margin-top:0">Do this with ${esc(who)}, on their phone.</p>
+      ${enrolHtml(en)}
+      <p class="small">Then ${esc(who)} signs in with username <b>${esc(en.username)}</b> and the code from the app. The invite link stops working once they've signed in.</p>
+    </div>
+    <div class="row" style="margin-top:6px"><button class="btn" data-close>Done</button></div>`,
+  (root) => {
+    $$("#enrolSeg button", root).forEach((b) => b.addEventListener("click", () => {
+      $$("#enrolSeg button", root).forEach((x) => x.classList.toggle("on", x === b));
+      $("#enrolLink", root).hidden = b.dataset.v !== "link"; $("#enrolNow", root).hidden = b.dataset.v !== "now";
+    }));
+    const copy = async (text, msg) => { try { await navigator.clipboard.writeText(text); toast(msg); } catch { $("#invUrl", root).select(); toast("Select the link and copy it"); } };
+    $("#invShare", root)?.addEventListener("click", async () => { try { await navigator.share({ title: "Meal Planner invite", text: inviteMessage(en, who) }); } catch { /* cancelled */ } });
+    $("#invCopy", root).addEventListener("click", () => copy(inviteMessage(en, who), "Message copied — paste it into a text or WhatsApp"));
+    $("#invCopyLink", root).addEventListener("click", () => copy(inv.url, "Link copied"));
+    $("#invUrl", root).addEventListener("focus", (e) => e.target.select());
+  });
   $("#sheetWrap").addEventListener("click", function done(e) { if (e.target.closest("[data-close]")) { $("#sheetWrap").removeEventListener("click", done); reload(); } });
 }
 
@@ -1281,7 +1357,7 @@ function openUserSheet(u, families, reload) {
         <label class="field"><span>Username</span><input type="text" id="uname" required autocapitalize="none" spellcheck="false" placeholder="e.g. samantha"><small>What they'll type to sign in. Letters, numbers, dots and dashes.</small></label>
         <label class="field"><span>Family</span><select id="ufam">${famOptions(S.user.family_id)}</select></label>
         <label class="check"><input type="checkbox" id="uadmin"> App admin (can manage families and users)</label>
-        <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Create and show QR code</button></div>
+        <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Create user</button></div>
       </form>`, (root) => {
       $("#dname", root).addEventListener("input", (e) => { const un = $("#uname", root); if (!un.dataset.touched) un.value = e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ""); });
       $("#uname", root).addEventListener("input", (e) => (e.target.dataset.touched = "1"));
@@ -1306,7 +1382,7 @@ function openUserSheet(u, families, reload) {
       <div class="row" style="margin-top:14px"><button class="btn primary" type="submit">Save</button></div>
     </form>
     <div class="actions">
-      <button class="btn" id="uReset">${ic("undo")} Reset authenticator (new QR code)</button>
+      <button class="btn" id="uReset">${u.totp_enrolled ? ic("undo") + " Reset authenticator (new invite link)" : ic("link") + " New invite link"}</button>
       ${u.locked ? `<button class="btn" id="uUnlock">${ic("check")} Unlock (too many wrong codes)</button>` : ""}
       ${self ? "" : `<button class="btn" id="uActive">${u.active ? ic("ban") + " Disable sign-in" : ic("check") + " Enable sign-in"}</button>
       <button class="btn danger" id="uDel">${ic("trash")} Delete user</button>`}
@@ -1322,7 +1398,7 @@ function openUserSheet(u, families, reload) {
       } catch (x) { fail(x); }
     });
     $("#uReset", root).addEventListener("click", async () => {
-      if (!(await askConfirm(`Reset ${u.display_name}'s authenticator? Their current code stops working and they're signed out everywhere until they scan the new QR code.`, "Reset"))) return;
+      if (u.totp_enrolled && !(await askConfirm(`Reset ${u.display_name}'s authenticator? Their current code stops working and they're signed out everywhere until they use the new invite link or QR code.`, "Reset"))) return;
       try { const en = await POST(`/admin/users/${u.id}/reset-authenticator`); if (self) toast("Scan the new code now, then sign in again.", 5000); showEnrolment(en, u.display_name, self ? () => showLogin() : reload); } catch (x) { fail(x); }
     });
     $("#uUnlock", root)?.addEventListener("click", async () => { try { await PATCH(`/admin/users/${u.id}`, { unlock: true }); closeSheet(); toast("Unlocked"); reload(); } catch (x) { fail(x); } });
@@ -1367,6 +1443,8 @@ async function boot() {
     if (found) { try { sessionStorage.setItem("pendingShare", found[0]); } catch { /* private mode */ } }
     else toast("No link found in what was shared");
   }
+  const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)/);
+  if (inviteMatch) return showInvite(inviteMatch[1]);
   if (S.status.needs_setup) return showSetup();
   await startApp();
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
