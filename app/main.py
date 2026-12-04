@@ -16,7 +16,7 @@ from .auth import family_id, me, require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -309,11 +309,15 @@ def patch_recipe(rid: int, body: dict):
     get_recipe(rid)
     family_part = {k: v for k, v in body.items() if k in FAMILY_FIELDS}
     shared_part = {k: v for k, v in body.items() if k in SHARED_FIELDS}
+    if shared_part:
+        _can_edit(rid)  # check before changing anything, so nothing is half-saved
     if family_part:
         _save_family_view(rid, family_part)
     if shared_part:
         r = get_recipe(rid)
         r.update(shared_part)
+        if ("prep_mins" in shared_part or "cook_mins" in shared_part) and "total_mins" not in shared_part:
+            r["total_mins"] = (r.get("prep_mins") or 0) + (r.get("cook_mins") or 0) or None
         _save_recipe(r, rid)
     return get_recipe(rid)
 

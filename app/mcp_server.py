@@ -156,6 +156,49 @@ def t_create_recipe(a):
     return out
 
 
+def t_update_recipe(a):
+    m = _m()
+    rid = a["recipe_id"]
+    before = m.get_recipe(rid)
+    fields = {k: v for k, v in a.items() if k != "recipe_id"}
+    if "ingredients" in fields:
+        fields["ingredients"] = [x.strip() for x in fields["ingredients"] if x and x.strip()]
+        if not fields["ingredients"]:
+            raise HTTPException(400, "A recipe needs at least one ingredient.")
+    if "instructions" in fields:
+        fields["instructions"] = [x.strip() for x in fields["instructions"] if x and x.strip()]
+    if "title" in fields and not fields["title"].strip():
+        raise HTTPException(400, "The title can't be empty.")
+    if not fields:
+        raise HTTPException(400, "Nothing to change: give at least one field.")
+    shared = [k for k in fields if k in m.SHARED_FIELDS]
+    if shared and not before["can_edit"]:
+        raise HTTPException(403, f"'{before['title']}' was added by {before.get('added_by_family') or 'another family'}, so its "
+                                 f"{', '.join(shared)} can't be changed. You can still set this family's rating, favourite and notes, "
+                                 "or create_recipe your own version.")
+    r = m.patch_recipe(rid, fields)
+    out = {**_slim_recipe(r), "changed": sorted(fields)}
+    for k in ("ingredients", "instructions", "notes", "description"):
+        if k in fields:
+            out[k] = r.get(k)
+    return out
+
+
+def t_delete_recipe(a):
+    m = _m()
+    r = m.get_recipe(a["recipe_id"])
+    if not r["can_edit"]:
+        raise HTTPException(403, f"'{r['title']}' was added by {r.get('added_by_family') or 'another family'}; only they or the app admin can delete it.")
+    planned = m.db.all_rows("SELECT date FROM plan_entries WHERE recipe_id = ? AND family_id = ? AND date >= ?",
+                            (r["id"], m.family_id(), m.today()))
+    m.delete_recipe(r["id"])
+    out = {"deleted": r["title"], "recipe_id": r["id"]}
+    if planned:
+        out["note"] = (f"{len(planned)} upcoming planned meal(s) used it ({', '.join(p['date'] for p in planned)}); "
+                       "they keep the name but no longer link to a recipe.")
+    return out
+
+
 def t_import_recipe(a):
     m = _m()
     r = m.import_recipe(m.ImportIn(url=a["url"], plan_entry_id=a.get("plan_entry_id")))
@@ -274,6 +317,22 @@ TOOLS = {
                             "source_url": {"type": "string"}, "image_url": {"type": "string"},
                             "plan_entry_id": {"type": "integer", "description": "Also use it for this planned meal"}},
                            ["title", "ingredients"]), t_create_recipe, False),
+    "update_recipe": ("Change a library recipe. Only the fields given change; ingredients and instructions replace the whole list (send the full new list). "
+                      "The recipe itself can be changed only if the user's family added it (can_edit in search_recipes/get_recipe). "
+                      "Any recipe can get this family's own rating, favourite and private notes.",
+                      _obj({"recipe_id": {"type": "integer"}, "title": {"type": "string"},
+                            "ingredients": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                            "instructions": {"type": "array", "items": {"type": "string"}},
+                            "servings": {"type": "integer", "minimum": 1}, "prep_mins": {"type": "integer", "minimum": 0},
+                            "cook_mins": {"type": "integer", "minimum": 0}, "tags": {"type": "array", "items": {"type": "string"}},
+                            "description": {"type": "string"}, "source_url": {"type": "string"}, "image_url": {"type": "string"},
+                            "notes": {"type": "string", "description": "This family's private notes"},
+                            "rating": {"type": "integer", "minimum": 1, "maximum": 5, "description": "This family's rating"},
+                            "favourite": {"type": "boolean", "description": "This family's favourite flag"}},
+                           ["recipe_id"]), t_update_recipe, False),
+    "delete_recipe": ("Delete a recipe from the shared library, for every family. Only recipes the user's family added (or any, for the app admin). "
+                      "Planned meals that used it keep their name. Confirm with the user first.",
+                      _obj({"recipe_id": {"type": "integer"}}, ["recipe_id"]), t_delete_recipe, False),
     "import_recipe": ("Add a recipe to the library from a web page or a video link (YouTube, TikTok, Instagram…). Optionally attach it to a planned meal.",
                       _obj({"url": {"type": "string"}, "plan_entry_id": {"type": "integer", "description": "Also use it for this planned meal"}}, ["url"]),
                       t_import_recipe, False),
@@ -316,7 +375,7 @@ def _tool_list() -> list[dict]:
     out = []
     for name, (desc, schema, _, ro) in TOOLS.items():
         out.append({"name": name, "description": desc, "inputSchema": schema,
-                    "annotations": {"readOnlyHint": ro, "destructiveHint": name in ("remove_meal", "remove_shopping_item", "clear_checked_items"),
+                    "annotations": {"readOnlyHint": ro, "destructiveHint": name in ("remove_meal", "remove_shopping_item", "clear_checked_items", "delete_recipe"),
                                     "openWorldHint": name in ("import_recipe", "find_recipes_online")}})
     return out
 
