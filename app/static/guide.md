@@ -137,6 +137,7 @@ Open **Settings** to tell the app about your household:
 
 - **People to feed:** the default number of serves.
 - **Meals to plan:** dinner only, or breakfast and lunch too.
+- **Units:** metric (grams, millilitres, °C) or imperial (ounces, pounds, °F). Every recipe is shown in your units, even one written the other way, so an American recipe's "1 lb beef, bake at 350°F" reads "450 g beef, bake at 180°C". The recipe itself isn't changed, so another family can see it in their own units. Cups and spoons stay as they are.
 - **Likes, dislikes, dietary needs and cuisines:** in plain words, e.g. "one of the kids is nut-free".
 - **Busy nights** and the **maximum cooking time** on them.
 - **Pantry staples** to leave off shopping lists.

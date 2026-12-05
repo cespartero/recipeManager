@@ -182,6 +182,185 @@ function scaleLine(line, factor) {
   return m[1] + fmtNum(v * factor) + line.slice(m[0].length);
 }
 
+/* ---------------------------------------------------------------- units: show amounts in metric or imperial
+   Recipes are kept as written; this only changes what's displayed. Cups, tsp and tbsp are left alone. */
+const NUMRE = String.raw`(?:\d+(?:[.,]\d+)?(?:\s+\d+\/\d+|\s*[½⅓⅔¼¾⅛⅜⅝⅞])?|\d+\/\d+|[½⅓⅔¼¾⅛⅜⅝⅞])`;
+const UNIT_DEFS = [
+  // [kind, system, factor to base (g, ml, °C handled apart, cm), pattern]
+  ["mass", "metric", 1000, String.raw`kg|kgs|kilo(?:gram)?s?`],
+  ["mass", "metric", 1, String.raw`g|gr|grams?|grammes?`],
+  ["mass", "imperial", 453.592, String.raw`lbs?|pounds?`],
+  ["vol", "imperial", 29.5735, String.raw`fl\.?\s*oz|fluid\s+ounces?`],
+  ["mass", "imperial", 28.3495, String.raw`oz|ounces?`],
+  ["vol", "metric", 1000, String.raw`l|L|lt|litres?|liters?`],
+  ["vol", "metric", 1, String.raw`ml|mL|millilit(?:re|er)s?`],
+  ["vol", "imperial", 473.176, String.raw`pints?|pt`],
+  ["vol", "imperial", 946.353, String.raw`quarts?|qt`],
+  ["vol", "imperial", 3785.41, String.raw`gallons?|gal`],
+  ["vol", "neutral", 0, String.raw`cups?|tsp|teaspoons?|tbsp|tbs|tablespoons?`],
+  ["len", "metric", 1, String.raw`cm|centimet(?:re|er)s?`],
+  ["len", "metric", 0.1, String.raw`mm|millimet(?:re|er)s?`],
+  ["len", "imperial", 2.54, String.raw`inch(?:es)?|″|"`],
+  ["temp", "metric", 0, String.raw`(?:°|º|˚)\s*C(?:elsius)?|degrees?\s*(?:C|Celsius|centigrade)|C`],
+  ["temp", "imperial", 0, String.raw`(?:°|º|˚)\s*F(?:ahrenheit)?|degrees?\s*(?:F|Fahrenheit)|F`],
+];
+const QTY_RE = new RegExp(
+  String.raw`(?<![\w.]|\d\/)(${NUMRE}(?:\s*(?:-|–|to)\s*${NUMRE}|(?:\s*[x×]\s*${NUMRE}){1,2})?)(\s*-?\s*)(` +
+  UNIT_DEFS.map(([, , , p]) => `(?:${p})`).join("|") + String.raw`)(?![A-Za-z])`, "g");
+const UNIT_RES = UNIT_DEFS.map(([k, s, f, p]) => [k, s, f, new RegExp(`^(?:${p})$`, p.includes("L") ? "" : "i")]);
+
+function numVal(s) {
+  s = s.trim().replace(",", ".");
+  const uf = s.match(/[½⅓⅔¼¾⅛⅜⅝⅞]/);
+  if (uf) return UF[uf[0]] + (parseFloat(s) || 0);
+  const m = s.match(/^(\d+)\s+(\d+)\/(\d+)$/);
+  if (m) return +m[1] + m[2] / m[3];
+  const f = s.match(/^(\d+)\/(\d+)$/);
+  if (f) return f[2] > 0 ? f[1] / f[2] : NaN;
+  return parseFloat(s);
+}
+const roundTo = (v, step) => Math.round(v / step) * step;
+function metricOut(kind, base) {
+  if (kind === "mass") {
+    if (base >= 1000) return `${String(Math.round(base / 100) / 10).replace(/\.0$/, "")} kg`;
+    return `${base < 20 ? Math.round(base) : base < 100 ? roundTo(base, 5) : base < 500 ? roundTo(base, 10) : roundTo(base, 25)} g`;
+  }
+  if (kind === "vol") {
+    if (base >= 1000) return `${String(Math.round(base / 100) / 10).replace(/\.0$/, "")} L`;
+    return `${base < 20 ? Math.round(base) : base < 100 ? roundTo(base, 5) : roundTo(base, 10)} ml`;
+  }
+  if (kind === "len") return base < 2 ? `${fmtNum(roundTo(base, 0.5))} cm` : `${Math.round(base)} cm`;
+}
+function imperialOut(kind, base, container) {
+  if (kind === "mass") {
+    const oz = base / 28.3495;
+    if (oz >= 16) return `${fmtNum(roundTo(oz / 16, 0.25))} lb`;
+    const r = oz < 1 ? roundTo(oz, 0.125) : oz < 4 ? roundTo(oz, 0.25) : roundTo(oz, 0.5);
+    return r ? `${fmtNum(r)} oz` : null;
+  }
+  if (kind === "vol") {
+    if (container) return `${Math.round(base / 29.5735)} fl oz`;
+    if (base < 15) { const t = roundTo(base / 4.93, 0.25); return t ? `${fmtNum(t)} tsp` : null; }
+    if (base < 45) return `${fmtNum(roundTo(base / 14.79, 0.5))} tbsp`;
+    const cups = base / 236.6;
+    if (cups > 8) return `${fmtNum(roundTo(base / 946.353, 0.25))} quarts`;
+    const c = roundTo(cups, cups < 1 ? 1 / 12 : 0.25);
+    const q = Math.abs(c - 1 / 3) < .01 || Math.abs(c - 2 / 3) < .01 ? c : roundTo(cups, 0.25);
+    return `${fmtNum(q)} ${q > 1 ? "cups" : "cup"}`;
+  }
+  if (kind === "len") {
+    const inch = base / 2.54;
+    const r = inch < 2 ? Math.max(roundTo(inch, 0.25), 0.125) : roundTo(inch, 0.5);
+    return `${fmtNum(r)} inch`;
+  }
+}
+function unitInfo(u) {
+  const t = u.replace(/\s+/g, " ").trim();
+  for (const [kind, sys, f, re] of UNIT_RES) if (re.test(t)) return { kind, sys, f };
+  return null;
+}
+/* each quantity in a line: where it is, what it measures, and how it reads in the other system */
+function quantities(line) {
+  const out = [];
+  for (const m of line.matchAll(QTY_RE)) {
+    const [whole, qty, , unit] = m;
+    const info = unitInfo(unit);
+    if (!info) continue;
+    const parts = qty.split(/(\s*(?:-|–|to|[x×])\s*)/);
+    const nums = parts.filter((_, i) => i % 2 === 0).map(numVal);
+    if (nums.some((n) => !Number.isFinite(n) || n <= 0)) continue;
+    // a bare "C" / "F" only counts as a temperature for oven-ish numbers
+    if (info.kind === "temp" && /^[CF]$/.test(unit) && (nums[0] < 40 || /\s/.test(m[2]))) continue;
+    if (unit === '"' && !/^\s*$/.test(m[2])) continue;
+    let start = m.index;
+    // "2 x 400 ml cans": the 2 is a count, only the 400 ml is a measure
+    if (info.kind !== "len" && parts.length > 1 && /[x×]/.test(parts[1])) {
+      const lead = parts.slice(0, -1).join("");
+      start += lead.length; parts.splice(0, parts.length - 1); nums.splice(0, nums.length - 1);
+    }
+    out.push({ start, end: m.index + whole.length, qty, parts, nums, unit, ...info });
+  }
+  return out;
+}
+function convertQty(q, system, after) {
+  if (q.kind === "temp") {
+    const toF = system === "imperial";
+    const conv = q.nums.map((n) => {
+      const v = toF ? n * 9 / 5 + 32 : (n - 32) * 5 / 9;
+      return toF ? (n >= 120 ? roundTo(v, 25) : roundTo(v, 5)) : (n >= 250 ? roundTo(v, 10) : roundTo(v, 5));
+    });
+    return joinParts(q, conv.map(String)) + (toF ? "°F" : "°C");
+  }
+  const base = q.nums.map((n) => n * q.f);
+  if (system === "metric") {
+    const outs = base.map((b) => metricOut(q.kind, b));
+    return joinUnits(q, outs);
+  }
+  const container = q.kind === "vol" && /^\s*\)?\s*(?:\w+\s+)?(?:cans?|tins?|jars?|bottles?|cartons?|packets?|tubs?|pots?)\b/i.test(after);
+  const outs = base.map((b) => imperialOut(q.kind, b, container));
+  if (outs.some((o) => !o)) return null;
+  return joinUnits(q, outs);
+}
+function joinParts(q, vals) {
+  return q.parts.map((p, i) => (i % 2 ? p : vals[i / 2])).join("");
+}
+/* "200-250 g" → "7-9 oz": keep one unit at the end when the conversions share one */
+function joinUnits(q, outs) {
+  if (outs.length === 1) return outs[0];
+  const units = outs.map((o) => o.replace(/^[\d.,½⅓⅔¼¾⅛⅜⅝⅞]+\s*/, ""));
+  if (units.every((u) => u === units.at(-1))) return joinParts(q, outs.map((o) => o.slice(0, o.length - units.at(-1).length).trim())) + " " + units.at(-1);
+  return joinParts(q, outs);
+}
+function convertUnits(line, system = S.prefs?.units) {
+  if (!line || (system !== "metric" && system !== "imperial")) return line;
+  const qs = quantities(line);
+  if (!qs.length) return line;
+  const other = system === "metric" ? "imperial" : "metric";
+  const drop = new Set();
+  const cut = []; // [start, end, replacement]
+  // "250 g (9 oz)", "180°C/350°F", "1 cup (250 ml)": keep whichever side already suits, drop the other
+  for (let i = 0; i + 1 < qs.length; i++) {
+    const a = qs[i], b = qs[i + 1];
+    const between = line.slice(a.end, b.start);
+    const sep = between.match(/^\s*(\(|\/|or)\s*$/);
+    if (!sep) continue;
+    const neutralA = a.sys !== other, neutralB = b.sys !== other;
+    if (a.sys === b.sys || (a.kind !== b.kind && !(a.kind === "temp" || b.kind === "temp") && !(a.kind === "vol" || b.kind === "vol"))) continue;
+    if (a.sys === other && neutralB) {
+      // drop a and the opening separator; tidy what follows b
+      let end = b.end, tail = "";
+      if (sep[1] === "(") {
+        const rest = line.slice(b.end);
+        const close = rest.match(/^\s*\)/);
+        if (close) end = b.end + close[0].length;
+        else { const lead = rest.match(/^\s*[\/,;]?\s*/); end = b.end + lead[0].length; tail = " ("; }
+      }
+      cut.push([a.start, end, line.slice(b.start, b.end) + tail]);
+      drop.add(a); drop.add(b); i++;
+    } else if (b.sys === other && neutralA) {
+      let end = b.end, start = a.end;
+      if (sep[1] === "(") {
+        const rest = line.slice(b.end);
+        const close = rest.match(/^\s*\)/);
+        if (close) end = b.end + close[0].length;
+        else { start = a.end + between.length; end = b.end + (rest.match(/^\s*[\/,;]?\s*/)[0].length); }
+      }
+      cut.push([start, end, ""]);
+      drop.add(a); drop.add(b); i++;
+    }
+  }
+  for (const q of qs) {
+    if (drop.has(q) || q.sys !== other) continue;
+    const conv = convertQty(q, system, line.slice(q.end));
+    if (conv) cut.push([q.start, q.end, conv]);
+  }
+  cut.sort((x, y) => y[0] - x[0]);
+  let out = line;
+  for (const [s, e, r] of cut) out = out.slice(0, s) + r + out.slice(e);
+  return out;
+}
+const showQty = (line, factor = 1) => convertUnits(scaleLine(line, factor));
+
 /* ---------------------------------------------------------------- router */
 async function route() {
   const h = location.hash.replace(/^#\/?/, "") || "plan";
@@ -911,7 +1090,7 @@ function findCard(h, i, entry, forDay) {
       <div class="ft">${esc(h.title)}</div>
       ${meta ? `<div class="fm">${meta}</div>` : ""}
       ${h.why ? `<div class="fw">${esc(h.why)}</div>` : ""}
-      ${h.ingredients?.length ? `<details><summary>Ingredients</summary><ul>${h.ingredients.map((x) => `<li>${esc(x)}</li>`).join("")}${h.ingredient_count > h.ingredients.length ? `<li class="muted">and ${h.ingredient_count - h.ingredients.length} more</li>` : ""}</ul></details>` : !h.readable ? `<div class="fw muted">This site doesn't share its recipe details, so it'll be read by AI when added.</div>` : ""}
+      ${h.ingredients?.length ? `<details><summary>Ingredients</summary><ul>${h.ingredients.map((x) => `<li>${esc(convertUnits(x))}</li>`).join("")}${h.ingredient_count > h.ingredients.length ? `<li class="muted">and ${h.ingredient_count - h.ingredients.length} more</li>` : ""}</ul></details>` : !h.readable ? `<div class="fw muted">This site doesn't share its recipe details, so it'll be read by AI when added.</div>` : ""}
       <div class="row" style="margin-top:8px">
         ${h.library_id && !entry ? `<a class="btn small" href="#/recipe/${h.library_id}" data-closesheet>${ic("book")} Open it</a>` : `<button class="btn small primary" data-pick="${i}">${ic("plus")} ${esc(addLabel)}</button>`}
         <a class="btn small ghost" href="${esc(h.url)}" target="_blank" rel="noopener">${ic("link")} View on site</a>
@@ -1028,7 +1207,7 @@ async function renderRecipe(id) {
       </div>
       <div>
         <h2>Method</h2>
-        <ol class="steps">${r.instructions.map((s) => `<li>${esc(s)}</li>`).join("") || "<p class='muted'>No steps saved.</p>"}</ol>
+        <ol class="steps">${r.instructions.map((s) => `<li>${esc(convertUnits(s))}</li>`).join("") || "<p class='muted'>No steps saved.</p>"}</ol>
         <div class="row" style="margin-top:18px"><h3>Our notes</h3><span class="small muted">only your family sees these</span><div class="spacer"></div><button class="btn small ghost" id="notesBtn">${ic("edit")} ${r.notes ? "Edit" : "Add"}</button></div>
         ${r.notes ? `<p style="white-space:pre-wrap">${esc(r.notes)}</p>` : `<p class="small muted">Tweaks, what the kids thought…</p>`}
       </div>
@@ -1037,7 +1216,7 @@ async function renderRecipe(id) {
     const f = base ? servings / base : 1;
     $("#srv").textContent = `${servings} serves`;
     const checked = $$("#ings input").map((x) => x.checked);
-    $("#ings").innerHTML = r.ingredients.map((l, i) => `<li><input type="checkbox" data-i="${i}" ${checked[i] === false ? "" : "checked"}><span>${esc(scaleLine(l, f))}</span></li>`).join("");
+    $("#ings").innerHTML = r.ingredients.map((l, i) => `<li><input type="checkbox" data-i="${i}" ${checked[i] === false ? "" : "checked"}><span>${esc(showQty(l, f))}</span></li>`).join("");
   };
   drawIngs();
   $$("[data-s]").forEach((b) => b.addEventListener("click", () => { servings = Math.max(1, servings + Number(b.dataset.s)); drawIngs(); }));
@@ -1171,7 +1350,7 @@ async function renderShopping() {
     const others = shopGroup === "meal" ? i.sources.filter((s) => s !== group) : i.sources;
     const src = shopGroup === "meal" ? (others.length ? `also for ${others.join(", ")} (amount is the total)` : "") : (i.sources.length ? `for ${i.sources.join(", ")}` : "");
     return `<div class="item ${i.checked ? "done" : ""}" data-iid="${i.id}"><span class="box">${i.checked ? ic("check") : ""}</span>
-    <span class="it">${esc(i.text)}${src ? `<span class="src">${esc(src)}</span>` : ""}</span>
+    <span class="it">${esc(convertUnits(i.text))}${src ? `<span class="src">${esc(src)}</span>` : ""}</span>
     <button class="edit" data-edit="${i.id}" aria-label="Edit">${ic("edit")}</button></div>`;
   };
   $("#list").addEventListener("click", async (e) => {
@@ -1227,7 +1406,7 @@ function openItemSheet(i, draw) {
 async function shareList() {
   const items = (S.shop?.items || []).filter((i) => !i.checked);
   const groups = {};
-  items.forEach((i) => (groups[i.category] ||= []).push(i.text));
+  items.forEach((i) => (groups[i.category] ||= []).push(convertUnits(i.text)));
   const text = Object.entries(groups).map(([c, l]) => `${c}\n${l.map((x) => "• " + x).join("\n")}`).join("\n\n");
   if (navigator.share) { try { await navigator.share({ title: "Shopping list", text }); return; } catch { /* cancelled */ } }
   try { await navigator.clipboard.writeText(text); toast("List copied"); } catch { toast("Couldn't copy"); }
@@ -1249,6 +1428,7 @@ async function renderSettings() {
         <h2>Household</h2>
         <label class="field"><span>People to feed</span><input type="number" name="household_size" min="1" value="${esc(p.household_size)}"><small>Default servings when adding meals to the plan and shopping list.</small></label>
         <label class="field"><span>Meals to plan</span><div class="chips" id="mealsChips">${ORDERED_MEALS.map((m) => `<span class="chip ${p.meals.includes(m) ? "on" : ""}" data-m="${m}">${MEAL_LABEL[m]}</span>`).join("")}</div></label>
+        <div class="field"><span>Units</span><span class="seg" id="unitSeg">${[["metric", "Metric (g, ml, °C)"], ["imperial", "Imperial (oz, lb, °F)"]].map(([v, l]) => `<button type="button" data-u="${v}" class="${(p.units || "metric") === v ? "on" : ""}">${l}</button>`).join("")}</span><small>Recipes are shown in these units, whichever way they were written. Cups and spoons stay as they are.</small></div>
         <label class="field"><span>Week starts on</span><select name="week_start"><option value="monday" ${p.week_start === "monday" ? "selected" : ""}>Monday</option><option value="sunday" ${p.week_start === "sunday" ? "selected" : ""}>Sunday</option></select></label>
       </section>
       <section class="card">
@@ -1284,6 +1464,7 @@ async function renderSettings() {
     </section>
   </div>`;
   $$("#mealsChips .chip, #busyChips .chip").forEach((c) => c.addEventListener("click", () => c.classList.toggle("on")));
+  $$("#unitSeg button").forEach((b) => b.addEventListener("click", () => $$("#unitSeg button").forEach((x) => x.classList.toggle("on", x === b))));
   $("#pf").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = new FormData(e.target);
@@ -1293,6 +1474,7 @@ async function renderSettings() {
     body.meals = $$("#mealsChips .chip.on").map((c) => c.dataset.m);
     if (!body.meals.length) body.meals = ["dinner"];
     body.busy_nights = $$("#busyChips .chip.on").map((c) => c.dataset.d);
+    body.units = $("#unitSeg button.on")?.dataset.u || "metric";
     try { S.prefs = await PUT("/preferences", body); S.anchor = null; toast("Saved"); } catch (x) { fail(x); }
   });
 }

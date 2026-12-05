@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.7.1"
+VERSION = "1.8.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -31,6 +31,7 @@ DEFAULT_PREFS = {
     "cuisines": "",
     "busy_nights": [],
     "max_weeknight_mins": 45,
+    "units": "metric",
     "staples": "salt, pepper, black pepper, olive oil, vegetable oil, water, sugar, plain flour",
     "notes": "",
 }
@@ -181,6 +182,8 @@ def get_prefs():
 def put_prefs(body: dict):
     p = prefs()
     p.update({k: v for k, v in body.items() if k in DEFAULT_PREFS})
+    if p.get("units") not in ("metric", "imperial"):
+        p["units"] = "metric"
     db.execute("UPDATE families SET preferences = ? WHERE id = ?", (json.dumps(p), family_id()))
     return p
 

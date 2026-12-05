@@ -20,7 +20,7 @@
     prefs: {
       household_size: 4, meals: ["dinner"], week_start: "monday", dietary: "", likes: "tacos, curries, anything with haloumi",
       dislikes: "mushrooms, very spicy food", cuisines: "Italian, Thai, Mexican, Filipino", busy_nights: ["Tuesday", "Thursday"],
-      max_weeknight_mins: 35, staples: "salt, pepper, black pepper, olive oil, vegetable oil, water, sugar, plain flour", notes: "Friday is usually homemade pizza.",
+      max_weeknight_mins: 35, units: "metric", staples: "salt, pepper, black pepper, olive oil, vegetable oil, water, sugar, plain flour", notes: "Friday is usually homemade pizza.",
     },
     recipes: [
       R(1, "Spaghetti bolognese", 4, 15, 45, ["italian", "beef", "family favourite"], 5, true,
@@ -238,7 +238,7 @@
   async function handle(method, path, q, b) {
     const seg = path.split("/").filter(Boolean); // e.g. ["recipes","3"]
     const id = Number(seg[1]);
-    if (path === "/status") return { version: "1.7.1 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
+    if (path === "/status") return { version: "1.8.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
     if (path === "/auth/login") { await wait(500); if (!/^\d{6}$/.test(b.code || "")) throw [401, "That username and code don't match. (Prototype: any 6 digits work.)"]; db.signedIn = true; return { user: meUser() }; }
     if (path === "/auth/logout") { db.signedIn = false; return { ok: true }; }
     if (!db.signedIn) throw [401, "Please sign in."];
