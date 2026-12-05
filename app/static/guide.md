@@ -2,7 +2,7 @@
 
 Meal Planner helps your family decide what to eat, keep your favourite recipes in one place, and turn the week's meals into a shopping list. Several families share the app. Each family keeps its own plan, and everyone shares one recipe library.
 
-This guide takes about five minutes to read. You don't need to be technical.
+This guide takes about five minutes to read. You don't need to be technical. You can come back to it any time with the **Help** button (**?** on a phone) at the top of every screen, and use the search box to jump to what you need.
 
 ![The plan on a phone: each day with its meals, day notes like "Soccer training 6pm", and "on list" once the ingredients are on the shopping list.](guide/plan.webp)
 

@@ -188,6 +188,7 @@ async function route() {
   const [page, a, b] = h.split("/");
   $$("#tabs a").forEach((x) => x.classList.toggle("active", x.dataset.tab === (page === "recipe" ? "recipes" : page)));
   $("#adminTab")?.classList.toggle("active", page === "admin");
+  $("#helpBtn")?.classList.toggle("active", page === "help");
   closeSheet();
   cancelSwap();
   clearInterval(S.poll);
@@ -1303,6 +1304,7 @@ function rememberUsername(u) { try { localStorage.setItem("lastUser", u); } catc
 
 function signedOutShell(on) {
   document.body.classList.toggle("signed-out", on);
+  $("#helpBtn")?.classList.toggle("active", on && location.hash.startsWith("#/help"));
   if (on) { closeSheet(); cancelSwap(); clearInterval(S.poll); }
 }
 
@@ -1318,6 +1320,7 @@ function bindCodeAutoSubmit(form, id = "code") {
 }
 
 function showLogin(message) {
+  if (location.hash.startsWith("#/help")) history.replaceState(null, "", "#/plan");  // the sign-in screen replaces the guide
   signedOutShell(true);
   S.user = null;
   view.innerHTML = `
@@ -1847,7 +1850,7 @@ async function boot() {
     if (found) { try { sessionStorage.setItem("pendingShare", found[0]); } catch { /* private mode */ } }
     else toast("No link found in what was shared");
   }
-  if (location.hash.startsWith("#/help")) { signedOutShell(true); await renderHelp(); return; }
+  if (location.hash.startsWith("#/help")) { signedOutShell(true); $("#helpBtn").classList.add("active"); await renderHelp(); return; }
   const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)/);
   if (inviteMatch) return showInvite(inviteMatch[1]);
   if (S.status.needs_setup) return showSetup();

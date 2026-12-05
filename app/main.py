@@ -16,7 +16,7 @@ from .auth import family_id, me, require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {

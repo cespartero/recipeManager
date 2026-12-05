@@ -442,3 +442,15 @@ pre.code { background: var(--paper); border: 1px solid var(--line); border-radiu
   .dayhead .dn, .dayhead .dd { flex: none; white-space: nowrap; }
   .dayhead .mon, .dayhead .todaypill { display: none; }
 }
+
+/* ---------- help button in the top bar ---------- */
+.helpbtn { display: inline-flex; align-items: center; gap: 6px; color: rgba(255,255,255,.88); text-decoration: none; font-weight: 600; padding: 8px 12px; border-radius: 999px; min-height: 40px; white-space: nowrap; }
+.helpbtn:hover { background: rgba(255,255,255,.12); color: #fff; }
+.helpbtn.active { background: #fff; color: var(--basil); }
+.helpbtn .ic { width: 20px; height: 20px; }
+body.signed-out .helpbtn { margin-left: auto; }
+@media (max-width: 760px) {
+  .helpbtn { margin-left: auto; padding: 8px; }
+  .helpbtn span { display: none; }
+  .helpbtn + .userbtn { margin-left: 4px; }
+}
