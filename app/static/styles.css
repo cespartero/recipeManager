@@ -230,6 +230,16 @@ body.dragging-active * { user-select: none !important; }
 .rcard .img { aspect-ratio: 4/3; background: var(--basil) center/cover no-repeat; display: grid; place-items: center; font-size: 44px; font-weight: 800; color: rgba(255,255,255,.9); position: relative; }
 .rcard .fav { position: absolute; top: 8px; right: 8px; background: var(--card); color: var(--tomato); border-radius: 999px; width: 30px; height: 30px; display: grid; place-items: center; }
 .rcard .fav .ic { width: 16px; height: 16px; }
+.rcard .priv { position: absolute; left: 8px; bottom: 8px; background: rgba(24,33,28,.78); color: #fff; border-radius: 999px; padding: 3px 9px 3px 7px; font-size: 12px; font-weight: 700; display: inline-flex; gap: 4px; align-items: center; }
+.rcard .priv .ic { width: 13px; height: 13px; }
+.sharerow { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; font-size: 14px; color: var(--muted); margin: 12px 0 0; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.sharerow > span { flex: 1 1 180px; }
+.sharerow .ic { width: 16px; height: 16px; flex: none; }
+.sharerow.private { color: var(--ink); font-weight: 600; background: var(--butter-soft); border-color: transparent; }
+.sharerow .btn { flex: none; }
+.check.sharecheck { align-items: flex-start; gap: 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-bottom: 16px; }
+.check.sharecheck input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--basil); flex: none; }
+.sharecheck small { display: block; font-weight: 400; color: var(--muted); font-size: 13px; margin-top: 2px; }
 .rcard .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
 .rcard .t { font-weight: 700; line-height: 1.25; }
 .rcard .m { font-size: 13px; color: var(--muted); }

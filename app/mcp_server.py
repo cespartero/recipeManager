@@ -38,7 +38,7 @@ def _week(start: str | None, days: int | None):
 
 def _slim_recipe(r: dict) -> dict:
     keep = ("id", "title", "tags", "total_mins", "servings", "rating", "favourite", "times_cooked", "last_cooked",
-            "next_planned", "source_url", "added_by_family", "can_edit")
+            "next_planned", "source_url", "added_by_family", "can_edit", "shared")
     return {k: r.get(k) for k in keep if r.get(k) not in (None, [], "")}
 
 
@@ -142,7 +142,7 @@ def t_create_recipe(a):
         title=a["title"].strip(), ingredients=ingredients, instructions=steps,
         servings=a.get("servings"), prep_mins=a.get("prep_mins"), cook_mins=a.get("cook_mins"),
         tags=a.get("tags") or [], description=a.get("description"), notes=a.get("notes"),
-        source_url=a.get("source_url"), image_url=a.get("image_url"),
+        source_url=a.get("source_url"), image_url=a.get("image_url"), shared=bool(a.get("shared")),
     )
     r = m.create_recipe(body)
     if a.get("plan_entry_id"):
@@ -171,7 +171,7 @@ def t_update_recipe(a):
         raise HTTPException(400, "The title can't be empty.")
     if not fields:
         raise HTTPException(400, "Nothing to change: give at least one field.")
-    shared = [k for k in fields if k in m.SHARED_FIELDS]
+    shared = [k for k in fields if k in m.SHARED_FIELDS or k == "shared"]
     if shared and not before["can_edit"]:
         raise HTTPException(403, f"'{before['title']}' was added by {before.get('added_by_family') or 'another family'}, so its "
                                  f"{', '.join(shared)} can't be changed. You can still set this family's rating, favourite and notes, "
@@ -303,7 +303,8 @@ TOOLS = {
                              "limit": {"type": "integer", "minimum": 1, "maximum": 100}}), t_search_recipes, True),
     "get_recipe": ("A library recipe in full: ingredients, method, times, the family's notes and rating.",
                    _obj({"recipe_id": {"type": "integer"}}, ["recipe_id"]), t_get_recipe, True),
-    "create_recipe": ("Write a new recipe into the shared recipe library (owned by the user's family). Use for the family's own recipes or one the user "
+    "create_recipe": ("Write a new recipe into the recipe library, owned by the user's family. It's private to the family unless shared is true "
+                      "(ask the user if unsure). Use for the family's own recipes or one the user "
                       "dictates. Ingredients one per item with quantity and metric unit first (e.g. '500g beef mince', '2 tbsp soy sauce') so they "
                       "scale and merge on the shopping list; instructions one step per item. Pass plan_entry_id to use it for a planned meal.",
                       _obj({"title": {"type": "string"},
@@ -314,6 +315,7 @@ TOOLS = {
                             "tags": {"type": "array", "items": {"type": "string"}, "description": "Short lowercase tags, e.g. 'italian', 'quick', 'vegetarian'"},
                             "description": {"type": "string", "description": "One or two sentences"},
                             "notes": {"type": "string", "description": "The family's private notes on it"},
+                            "shared": {"type": "boolean", "description": "true: every family can see and use it. Default false: only this family."},
                             "source_url": {"type": "string"}, "image_url": {"type": "string"},
                             "plan_entry_id": {"type": "integer", "description": "Also use it for this planned meal"}},
                            ["title", "ingredients"]), t_create_recipe, False),
@@ -327,6 +329,7 @@ TOOLS = {
                             "cook_mins": {"type": "integer", "minimum": 0}, "tags": {"type": "array", "items": {"type": "string"}},
                             "description": {"type": "string"}, "source_url": {"type": "string"}, "image_url": {"type": "string"},
                             "notes": {"type": "string", "description": "This family's private notes"},
+                            "shared": {"type": "boolean", "description": "Share with every family (true) or keep to this family (false). Only the family that added it can change this."},
                             "rating": {"type": "integer", "minimum": 1, "maximum": 5, "description": "This family's rating"},
                             "favourite": {"type": "boolean", "description": "This family's favourite flag"}},
                            ["recipe_id"]), t_update_recipe, False),

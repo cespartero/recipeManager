@@ -1,6 +1,6 @@
 # How to use Meal Planner
 
-Meal Planner helps your family decide what to eat, keep your favourite recipes in one place, and turn the week's meals into a shopping list. Several families share the app. Each family keeps its own plan, and everyone shares one recipe library.
+Meal Planner helps your family decide what to eat, keep your favourite recipes in one place, and turn the week's meals into a shopping list. Several families share the app. Each family keeps its own plan, and everyone shares one recipe library, apart from any recipes a family keeps to itself.
 
 This guide takes about five minutes to read. You don't need to be technical. You can come back to it any time with the **Help** button (**?** on a phone) at the top of every screen, and use the search box to jump to what you need.
 
@@ -13,7 +13,7 @@ When you plan a meal, **use a recipe from the library rather than just typing a 
 You *can* type "Tacos" straight into a day, and that's fine for things like "Leftovers" or "Takeaway". But a typed name is only a label. Planning with a proper recipe gives you much more:
 
 - **Your shopping list fills itself.** Ingredients come from the recipe, scaled to how many you're feeding. A typed "Tacos" adds nothing to the list.
-- **Everyone benefits.** The recipe library is shared by every family using the app. Each recipe you add is one more good meal that others can find, plan and shop for.
+- **Everyone benefits.** The recipe library is shared by every family using the app. Each recipe you share is one more good meal that others can find, plan and shop for.
 - **Suggestions get better.** The app learns from the recipes you cook and how you rate them, so its ideas become more "you" over time.
 - **You only do it once.** Next time it's two taps to plan it again.
 
@@ -28,7 +28,7 @@ On the **Recipes** tab:
 1. **Paste a link to a recipe website** (RecipeTin Eats, taste.com.au, BBC Good Food…) and press **Import**. The app reads the ingredients and method for you.
 2. **Paste a link to a cooking video** (YouTube, TikTok, Instagram, Facebook). The app reads the caption, listens to the video and looks at what's shown on screen, then writes up the recipe. This takes up to a minute.
 3. **Find new recipes online**: type an idea like "quick chicken curry", look through real recipes from recipe sites, and add the one you like.
-4. **Write one yourself** with **+ Write one**, for family favourites that aren't online. Put the amount first on each ingredient line, e.g. "500g beef mince" or "2 tbsp soy sauce", so it scales and adds up properly on the shopping list.
+4. **Write one yourself** with **+ Write one**, for family favourites that aren't online. These start as **family only** (see below): switch on **Share with other families** if you're happy for everyone to use it. Put the amount first on each ingredient line, e.g. "500g beef mince" or "2 tbsp soy sauce", so it scales and adds up properly on the shopping list.
 5. **Paste recipe text** from a message or a cookbook, and the app tidies it into a recipe.
 
 On your phone, you can also **share** a recipe page or video straight from Chrome, YouTube, TikTok or Instagram to Meal Planner (see "Put it on your phone" below).
@@ -44,7 +44,7 @@ Tap the meal on the plan and choose **Find recipes online**. Pick a real recipe 
 
 This is the most important thing to understand about the app.
 
-**Everything about what your family eats and buys is private to your family.** Other families can't see it, and you can't see theirs. **Recipes are the one thing everyone shares.**
+**Everything about what your family eats and buys is private to your family.** Other families can't see it, and you can't see theirs. **Recipes are the one thing everyone shares**, unless you choose to keep one to your family.
 
 | Private to your family | Shared by every family |
 |---|---|
@@ -55,6 +55,7 @@ This is the most important thing to understand about the app.
 | Your star ratings and favourites | |
 | "Our notes" on any recipe ("kids like it less spicy") | |
 | Your meal history and what you've cooked | |
+| Recipes you've marked **family only** | |
 
 What this means day to day:
 
@@ -62,7 +63,16 @@ What this means day to day:
 - **Your notes stay yours.** "Our notes" on a recipe are seen only by your family, even though the recipe itself is shared. Use them for your tweaks, e.g. "double the garlic" or "the kids won't eat the chilli".
 - **Ratings are per family.** Your five stars don't change what another family sees, and their ratings don't affect your suggestions.
 - **Recipes belong to the family that added them.** Only that family (or the app admin) can edit or delete a recipe, so nobody can accidentally change your family's favourite. Want to change someone else's recipe? Open it and choose **Save a copy to edit**: you get your own version to change, and theirs stays as it was.
-- **Anyone can use any recipe.** Planning, shopping for or rating a recipe another family added is exactly what the library is for.
+- **Anyone can use any shared recipe.** Planning, shopping for or rating a recipe another family added is exactly what the library is for.
+
+### Family-only recipes
+
+Some recipes are just yours, like Lola's adobo or a recipe you'd rather not share. Those can be **family only**: nobody outside your family can see, search, plan or copy them.
+
+- **Recipes you write yourself start as family only.** So do copies you make with **Save a copy to edit**, since they're your own version.
+- **Recipes imported from a link start shared**, because they're already public on the web.
+- **Change it any time:** open the recipe and tap **Share with all families** or **Make family only**, or use the **Share with other families** switch when editing. Family-only recipes show a 🔒 **Family only** tag.
+- **Once another family is using a shared recipe** (it's on their plan or in their favourites), it has to stay shared so their plan doesn't break. Save a copy instead if you want a version that's only yours.
 
 ![A recipe another family added: you can plan it and shop for it, and "Save a copy to edit" makes your own version.](guide/other-familys-recipe.webp)
 
@@ -185,4 +195,6 @@ Something not working, or an idea that would make the app better? Tap your name 
 
 **Something looks out of date.** Pull down to refresh, or reload the page.
 
-**Can other families see what we're having?** No. Plans, shopping lists, notes, ratings and settings are only visible to your family. Only recipes are shared.
+**Can other families see what we're having?** No. Plans, shopping lists, notes, ratings and settings are only visible to your family. Only recipes are shared, and you can keep any of yours to your family.
+
+**Can I keep a recipe to ourselves?** Yes. Open it and tap **Make family only**. Recipes you write yourself start that way.

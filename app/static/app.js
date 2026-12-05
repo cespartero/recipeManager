@@ -36,6 +36,7 @@ const ICON = {
   sliders: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   sparkle: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 15l.7 1.8 1.8.7-1.8.7L19 20l-.7-1.8-1.8-.7 1.8-.7z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
   left: '<path d="M15 18l-6-6 6-6"/>',
   right: '<path d="M9 18l6-6-6-6"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
@@ -1134,7 +1135,7 @@ async function renderRecipes() {
       && (!tag || (tag === "__fav" ? r.favourite : r.tags.includes(tag))));
     $("#rgrid").innerHTML = list.length ? list.map((r) => `
       <a class="card rcard" href="#/recipe/${r.id}">
-        <div class="img" style="${picStyle(r)}">${picText(r)}${r.favourite ? `<span class="fav">${ic("heart", "fill")}</span>` : ""}</div>
+        <div class="img" style="${picStyle(r)}">${picText(r)}${r.favourite ? `<span class="fav">${ic("heart", "fill")}</span>` : ""}${r.shared ? "" : `<span class="priv" title="Family only">${ic("lock")} Family only</span>`}</div>
         <div class="body"><div class="t">${esc(r.title)}</div>
           <div class="m">${[mins(r.total_mins), r.times_cooked ? `had ${r.times_cooked}×, last ${ago(r.last_cooked)}` : "not had yet"].filter(Boolean).join(" · ")}</div>
           ${roStars(r.rating)}</div>
@@ -1196,6 +1197,7 @@ async function renderRecipe(id) {
         ${r.description ? `<p>${esc(r.description)}</p>` : ""}
         <div class="row" style="margin:10px 0">${stars(r.rating)}<button class="btn small ${r.favourite ? "primary" : ""}" id="fav">${favLabel(r.favourite)}</button></div>
         <div class="chips">${r.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>
+        <div class="sharerow ${r.shared ? "" : "private"}">${r.shared ? `${ic("users")} <span>In the shared library: every family can use it.</span>` : `${ic("lock")} <span>Family only: other families can't see it.</span>`}${r.can_edit && (r.family_id === S.user.family_id) ? `<button class="btn small" id="shareBtn">${r.shared ? "Make family only" : "Share with all families"}</button>` : ""}</div>
         <p class="small muted">${r.added_by_family ? `Added by ${esc(r.added_by_family)}. ` : ""}${r.times_cooked ? `You've had it ${r.times_cooked} time${r.times_cooked > 1 ? "s" : ""}, last ${ago(r.last_cooked)}.` : "Not had yet."}${r.next_planned ? ` Planned for ${fmtDay(r.next_planned)}.` : ""}</p>
         <div class="row"><button class="btn primary" id="toPlan">${ic("calendar")} Add to plan</button><button class="btn" id="toList">${ic("cart")} Add to shopping list</button></div>
       </div>
@@ -1252,6 +1254,13 @@ async function renderRecipe(id) {
     try { const res = await POST("/shopping/from-recipe", { recipe_id: r.id, servings: base ? servings : null, lines }); shopToast(res); updateBadge(res.items); } catch (x) { fail(x); }
   }));
   $("#toPlan").addEventListener("click", () => openPlanPicker(r, servings));
+  $("#shareBtn")?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
+    try {
+      await PATCH(`/recipes/${r.id}`, { shared: !r.shared });
+      toast(r.shared ? "Now only your family can see it" : "Shared with every family");
+      route();
+    } catch (x) { fail(x); }
+  }));
   $("#copyBtn")?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
     try { const c = await POST(`/recipes/${r.id}/copy`); toast("Saved a copy you can edit"); location.hash = `#/recipe/${c.id}/edit`; } catch (x) { fail(x); }
   }));
@@ -1300,6 +1309,7 @@ function renderRecipeForm(r) {
         <label class="field"><span>Description</span><input type="text" name="description" value="${esc(r.description)}"></label>
         <label class="field"><span>Image link</span><input type="url" name="image_url" value="${esc(r.image_url)}"></label>
         <label class="field"><span>Source link</span><input type="url" name="source_url" value="${esc(r.source_url)}"></label>
+        ${isNew || r.family_id === S.user.family_id ? `<label class="check sharecheck"><input type="checkbox" name="shared" ${r.shared ? "checked" : ""}><span><b>Share with other families</b><small>Off: only your family can see this recipe. On: it joins the shared library so every family can use it.</small></span></label>` : ""}
         <label class="field"><span>Our notes</span><small style="margin:0 0 5px">Only your family sees these.</small><textarea name="notes" placeholder="Tweaks, what the kids thought…">${esc(r.notes)}</textarea></label>
         <div class="row"><button class="btn primary" type="submit">Save</button></div>
       </form>
@@ -1318,6 +1328,8 @@ function renderRecipeForm(r) {
       tags: f.get("tags").split(",").map((s) => s.trim()).filter(Boolean),
       description: f.get("description") || null, image_url: f.get("image_url") || null, source_url: f.get("source_url") || null, notes: f.get("notes") || null,
     };
+    if ($("#rf [name=shared]")) body.shared = !!f.get("shared");
+    else delete body.shared;
     try {
       const saved = isNew ? await POST("/recipes", body) : await PUT(`/recipes/${r.id}`, body);
       location.hash = `#/recipe/${saved.id}`;

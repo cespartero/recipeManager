@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -205,6 +205,7 @@ class RecipeIn(BaseModel):
     ingredients: list[str] = []
     instructions: list[str] = []
     tags: list[str] = []
+    shared: Optional[bool] = None  # None: typed-in recipes start private to the family
     notes: Optional[str] = None
     rating: Optional[int] = None
     favourite: bool = False
@@ -225,6 +226,12 @@ FROM recipes r
 LEFT JOIN recipe_family rf ON rf.recipe_id = r.id AND rf.family_id = :fid
 LEFT JOIN families af ON af.id = r.family_id
 """
+# what a family can see: the shared library, plus its own family-only recipes
+VISIBLE = "(r.shared = 1 OR r.family_id = :fid)"
+
+
+def visible(rid: int) -> dict | None:
+    return db.one(f"SELECT r.* FROM recipes r WHERE r.id = :id AND {VISIBLE}", {"id": rid, "fid": me()["family_id"]})
 
 
 def _stats_params(**extra) -> dict:
@@ -233,7 +240,7 @@ def _stats_params(**extra) -> dict:
 
 @api.get("/recipes")
 def list_recipes(q: str = "", tag: str = ""):
-    rows = db.all_rows(RECIPE_STATS + " ORDER BY favourite DESC, lower(r.title)", _stats_params())
+    rows = db.all_rows(RECIPE_STATS + f" WHERE {VISIBLE} ORDER BY favourite DESC, lower(r.title)", _stats_params())
     if q:
         ql = q.lower()
         rows = [r for r in rows if ql in r["title"].lower() or any(ql in t for t in r["tags"]) or any(ql in i.lower() for i in r["ingredients"])]
@@ -247,7 +254,7 @@ def list_recipes(q: str = "", tag: str = ""):
 @api.get("/tags")
 def tags():
     counts = {}
-    for r in db.all_rows("SELECT tags FROM recipes"):
+    for r in db.all_rows(f"SELECT tags FROM recipes r WHERE {VISIBLE}", {"fid": me()["family_id"]}):
         for t in r["tags"]:
             counts[t] = counts.get(t, 0) + 1
     return sorted(counts, key=lambda t: (-counts[t], t))
@@ -255,7 +262,7 @@ def tags():
 
 @api.get("/recipes/{rid}")
 def get_recipe(rid: int):
-    r = db.one(RECIPE_STATS + " WHERE r.id = :id", _stats_params(id=rid))
+    r = db.one(RECIPE_STATS + f" WHERE r.id = :id AND {VISIBLE}", _stats_params(id=rid))
     if not r:
         raise HTTPException(404, "Recipe not found")
     r["aisles"] = aisles.for_lines(r["ingredients"])
@@ -282,8 +289,23 @@ def _can_edit(rid: int) -> dict:
     return r
 
 
-def _save_recipe(body: dict, rid: int | None = None) -> dict:
+def _others_use(rid: int) -> bool:
+    fid = me()["family_id"]
+    return bool(db.one("SELECT 1 FROM plan_entries WHERE recipe_id = ? AND family_id IS NOT ? LIMIT 1", (rid, fid))
+                or db.one("SELECT 1 FROM recipe_family WHERE recipe_id = ? AND family_id IS NOT ? AND (rating OR favourite OR notes) LIMIT 1", (rid, fid)))
+
+
+def _save_recipe(body: dict, rid: int | None = None, shared_default: bool = False) -> dict:
+    if rid is not None:
+        _can_edit(rid)  # check before anything else
     data = {k: db.enc(body.get(k)) for k in SHARED_FIELDS}
+    if body.get("shared") is not None:
+        data["shared"] = 1 if body["shared"] else 0
+    elif rid is None:
+        data["shared"] = 1 if shared_default else 0
+    if rid is not None and data.get("shared") == 0 and get_recipe(rid).get("shared") and _others_use(rid):
+        raise HTTPException(409, "Another family already has this recipe on their plan or in their favourites, so it has to stay shared. "
+                                 "Use Save a copy to make a version that's only yours.")
     data["tags"] = db.enc([t.strip().lower() for t in (body.get("tags") or []) if t and t.strip()])
     if not data.get("total_mins") and (body.get("prep_mins") or body.get("cook_mins")):
         data["total_mins"] = (body.get("prep_mins") or 0) + (body.get("cook_mins") or 0)
@@ -318,7 +340,7 @@ def patch_recipe(rid: int, body: dict):
     """Rating, favourite and notes can be changed by any family; the recipe itself only by its owners."""
     get_recipe(rid)
     family_part = {k: v for k, v in body.items() if k in FAMILY_FIELDS}
-    shared_part = {k: v for k, v in body.items() if k in SHARED_FIELDS}
+    shared_part = {k: v for k, v in body.items() if k in SHARED_FIELDS or k == "shared"}
     if shared_part:
         _can_edit(rid)  # check before changing anything, so nothing is half-saved
     if family_part:
@@ -336,7 +358,7 @@ def patch_recipe(rid: int, body: dict):
 def copy_recipe(rid: int):
     r = get_recipe(rid)
     r["title"] = f"{r['title']} (our version)"
-    return _save_recipe({k: r.get(k) for k in SHARED_FIELDS})
+    return _save_recipe({**{k: r.get(k) for k in SHARED_FIELDS}, "shared": False})  # a family's own version starts private
 
 
 @api.delete("/recipes/{rid}")
@@ -364,7 +386,7 @@ def import_recipe(body: ImportIn):
     family_id()
     if body.url:
         url = body.url.strip()
-        existing = db.one("SELECT id FROM recipes WHERE source_url = ?", (url,))
+        existing = db.one(f"SELECT id FROM recipes r WHERE source_url = :u AND {VISIBLE}", {"u": url, "fid": me()["family_id"]})
         if existing:
             r = get_recipe(existing["id"])
             _attach_to_plan(r, body.plan_entry_id)
@@ -380,7 +402,7 @@ def import_recipe(body: ImportIn):
         return data
     via = data.pop("imported_with", None)
     aisles.ensure_lines(data.get("ingredients") or [])  # imported recipes arrive with every ingredient in its aisle
-    r = _save_recipe(data)
+    r = _save_recipe(data, shared_default=True)  # imported recipes join the shared library unless switched off
     _attach_to_plan(r, body.plan_entry_id)
     r["imported_with"] = via
     return r
@@ -405,7 +427,7 @@ def _preview(hit: dict) -> dict | None:
         out.update(title=data["title"], image_url=data.get("image_url"), description=data.get("description"),
                    total_mins=data.get("total_mins"), servings=data.get("servings"),
                    ingredient_count=len(data["ingredients"]), ingredients=data["ingredients"][:6])
-    existing = db.one("SELECT id FROM recipes WHERE source_url = ?", (url,))
+    existing = db.one(f"SELECT id FROM recipes r WHERE source_url = :u AND {VISIBLE}", {"u": url, "fid": me()["family_id"]})
     out["library_id"] = existing["id"] if existing else None
     return out
 
@@ -481,7 +503,7 @@ def _entry(eid: int) -> dict:
 def add_plan(body: PlanIn):
     title = body.title
     if body.recipe_id:
-        r = db.one("SELECT title FROM recipes WHERE id = ?", (body.recipe_id,))
+        r = visible(body.recipe_id)
         if not r:
             raise HTTPException(404, "Recipe not found")
         title = r["title"]
@@ -500,7 +522,9 @@ def patch_plan(eid: int, body: dict):
     allowed = {"title", "servings", "notes", "status", "rating", "recipe_id", "date", "meal"}
     upd = {k: v for k, v in body.items() if k in allowed}
     if "recipe_id" in upd and upd["recipe_id"]:
-        r = db.one("SELECT title FROM recipes WHERE id = ?", (upd["recipe_id"],))
+        r = visible(upd["recipe_id"])
+        if not r:
+            raise HTTPException(404, "Recipe not found")
         upd["title"] = r["title"] if r else upd.get("title")
     if upd:
         db.execute(f"UPDATE plan_entries SET {','.join(k + '=?' for k in upd)} WHERE id = ? AND family_id = ?",
@@ -828,7 +852,7 @@ def _meal_label(title: str, d: str | None) -> str:
 
 
 def _recipe_to_list(rid: int, servings: int | None, lines: list[str] | None = None, on: str | None = None) -> dict:
-    r = db.one("SELECT * FROM recipes WHERE id = ?", (rid,))
+    r = visible(rid)
     if not r:
         raise HTTPException(404, "Recipe not found")
     factor = (servings / r["servings"]) if servings and r["servings"] else 1
@@ -979,8 +1003,9 @@ def rename_family(fid: int, body: FamilyIn):
 
 @api.delete("/admin/families/{fid}")
 def delete_family(fid: int):
-    """Deletes the family's plan, list and preferences. Its recipes stay in the shared library; members stay, without a family."""
+    """Deletes the family's plan, list, preferences and family-only recipes. Its shared recipes stay in the library; members stay, without a family."""
     require_admin()
+    db.execute("DELETE FROM recipes WHERE family_id = ? AND shared = 0", (fid,))
     db.execute("DELETE FROM families WHERE id = ?", (fid,))
     return {"ok": True}
 

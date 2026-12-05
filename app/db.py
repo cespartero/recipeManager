@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS recipes (
     ingredients TEXT NOT NULL DEFAULT '[]',
     instructions TEXT NOT NULL DEFAULT '[]',
     tags TEXT NOT NULL DEFAULT '[]',
+    shared INTEGER NOT NULL DEFAULT 1,  -- 0: only the family that added it can see it
     family_id INTEGER REFERENCES families(id) ON DELETE SET NULL,
     created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
@@ -187,6 +188,7 @@ def _row(row: sqlite3.Row | None) -> dict | None:
 # Columns added after the first release: (table, column, definition). Applied on start-up if missing.
 MIGRATIONS = [
     ("plan_entries", "listed_at", "TEXT"),  # when this meal's ingredients were last added to the shopping list
+    ("recipes", "shared", "INTEGER NOT NULL DEFAULT 1"),  # existing recipes stay in the shared library
 ]
 
 

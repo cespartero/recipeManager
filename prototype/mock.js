@@ -14,7 +14,7 @@
   const R = (id, title, servings, prep, cook, tags, rating, fav, ingredients, instructions, extra = {}) => ({
     id, title, servings, prep_mins: prep, cook_mins: cook, total_mins: prep + cook, tags, rating, favourite: fav,
     ingredients, instructions, description: extra.description || null, source_url: extra.source_url || null,
-    image_url: null, notes: extra.notes || null, created_at: now(), updated_at: now(),
+    image_url: null, notes: extra.notes || null, created_at: now(), updated_at: now(), family_id: 1, shared: extra.shared ?? 1,
   });
   const db = {
     prefs: {
@@ -35,7 +35,7 @@
         ["Brown mince, add seasoning and 1/2 cup water; simmer 5 minutes.", "Warm the shells.", "Set everything out and let everyone build their own."]),
       R(4, "Chicken adobo", 4, 10, 40, ["filipino", "chicken"], 5, true,
         ["1kg chicken thighs, bone in", "1/2 cup soy sauce", "1/3 cup white vinegar", "6 garlic cloves, crushed", "3 bay leaves", "1 tsp black peppercorns", "1 tbsp brown sugar", "2 cups jasmine rice"],
-        ["Combine everything except rice in a pot and marinate 20 minutes if you have time.", "Bring to a boil, then simmer covered 25 minutes.", "Uncover and reduce until glossy. Serve with rice."]),
+        ["Combine everything except rice in a pot and marinate 20 minutes if you have time.", "Bring to a boil, then simmer covered 25 minutes.", "Uncover and reduce until glossy. Serve with rice."], { shared: 0, notes: "Lola's recipe." }),
       R(5, "Haloumi & roast veg traybake", 4, 15, 35, ["vegetarian", "traybake"], 4, false,
         ["250g haloumi, sliced", "1 sweet potato, cubed", "1 red onion, cut into wedges", "1 zucchini, chopped", "1 red capsicum, chopped", "400g can chickpeas, drained", "2 tbsp olive oil", "1 tsp smoked paprika", "1 lemon", "Baby spinach, to serve"],
         ["Heat oven to 220°C.", "Toss veg and chickpeas with oil and paprika; roast 25 minutes.", "Add haloumi and roast 10 more minutes.", "Squeeze over lemon and serve on spinach."]),
@@ -184,6 +184,8 @@
   const saveRecipe = (b, id) => {
     const r = id ? db.recipes.find((x) => x.id === id) : { id: db.nextId++, created_at: now() };
     Object.assign(r, b, { tags: (b.tags || []).map((t) => t.toLowerCase()), favourite: !!b.favourite, updated_at: now() });
+    r.family_id = 1;
+    r.shared = b.shared == null ? (id ? r.shared : 0) : (b.shared ? 1 : 0);
     if (!id) db.recipes.push(r);
     db.plan.forEach((p) => { if (p.recipe_id === r.id) p.title = r.title; });
     return stats(r);
@@ -238,7 +240,7 @@
   async function handle(method, path, q, b) {
     const seg = path.split("/").filter(Boolean); // e.g. ["recipes","3"]
     const id = Number(seg[1]);
-    if (path === "/status") return { version: "1.9.1 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
+    if (path === "/status") return { version: "1.10.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
     if (path === "/auth/login") { await wait(500); if (!/^\d{6}$/.test(b.code || "")) throw [401, "That username and code don't match. (Prototype: any 6 digits work.)"]; db.signedIn = true; return { user: meUser() }; }
     if (path === "/auth/logout") { db.signedIn = false; return { ok: true }; }
     if (!db.signedIn) throw [401, "Please sign in."];
@@ -269,14 +271,14 @@
     if (path === "/tags") { const c = {}; db.recipes.forEach((r) => r.tags.forEach((t) => (c[t] = (c[t] || 0) + 1))); return Object.keys(c).sort((a, b) => c[b] - c[a] || a.localeCompare(b)); }
     if (path === "/recipes" && method === "GET") return db.recipes.map(stats).sort((a, b) => (b.favourite - a.favourite) || a.title.localeCompare(b.title));
     if (path === "/recipes" && method === "POST") return saveRecipe(b);
-    if (seg[0] === "recipes" && seg[2] === "copy") { const r = db.recipes.find((x) => x.id === id); return saveRecipe({ ...r, title: r.title + " (our version)" }); }
+    if (seg[0] === "recipes" && seg[2] === "copy") { const r = db.recipes.find((x) => x.id === id); return saveRecipe({ ...r, title: r.title + " (our version)", shared: false }); }
     if (path === "/recipes/import") {
       await wait(1200);
-      if (b.text) return saveRecipe({ ...genRecipe("Pasted recipe"), tags: ["pasted"] });
+      if (b.text) return saveRecipe({ ...genRecipe("Pasted recipe"), tags: ["pasted"], shared: true });
       const found = (db.found || []).find((h) => h.url === b.url);
       if (found) {
         await wait(600);
-        const r = saveRecipe({ ...genRecipe(found.title), source_url: found.url, total_mins: found.total_mins, servings: 4, tags: ["found online"], ingredients: [...found.ingredients, "1 bunch coriander", "1 lime"], notes: "Prototype: the real app imports the recipe from the page you chose." });
+        const r = saveRecipe({ ...genRecipe(found.title), source_url: found.url, total_mins: found.total_mins, servings: 4, tags: ["found online"], shared: true, ingredients: [...found.ingredients, "1 bunch coriander", "1 lime"], notes: "Prototype: the real app imports the recipe from the page you chose." });
         if (b.plan_entry_id) { const e = db.plan.find((p) => p.id === b.plan_entry_id); e.recipe_id = r.id; e.title = r.title; e.notes = null; }
         return r;
       }
@@ -285,10 +287,10 @@
       const host = new URL(b.url).hostname.replace(/^(www|m)\./, "");
       if (/youtube|youtu\.be|tiktok|instagram|facebook|fb\.watch|vimeo/.test(host)) {
         await wait(2500);
-        const r = saveRecipe({ ...genRecipe("Garlic butter prawn pasta"), description: "Imported from a video.", source_url: b.url, tags: ["pasta", "seafood", "quick"], ingredients: ["400g linguine", "500g green prawns, peeled", "60g butter", "6 garlic cloves, finely chopped", "1/2 tsp chilli flakes", "1/2 cup white wine", "1 lemon, zested and juiced", "1/2 cup parmesan, grated", "Handful parsley, chopped"], instructions: ["Cook the linguine in salted water; keep a cup of pasta water.", "Sizzle butter and garlic, add prawns and cook 2 minutes a side.", "Add wine and chilli, reduce by half.", "Toss through pasta, lemon, parmesan and a splash of pasta water. Finish with parsley."], notes: "Prototype: the real app reads the caption, the transcript and frames from the video." });
+        const r = saveRecipe({ ...genRecipe("Garlic butter prawn pasta"), description: "Imported from a video.", source_url: b.url, shared: true, tags: ["pasta", "seafood", "quick"], ingredients: ["400g linguine", "500g green prawns, peeled", "60g butter", "6 garlic cloves, finely chopped", "1/2 tsp chilli flakes", "1/2 cup white wine", "1 lemon, zested and juiced", "1/2 cup parmesan, grated", "Handful parsley, chopped"], instructions: ["Cook the linguine in salted water; keep a cup of pasta water.", "Sizzle butter and garlic, add prawns and cook 2 minutes a side.", "Add wine and chilli, reduce by half.", "Toss through pasta, lemon, parmesan and a splash of pasta water. Finish with parsley."], notes: "Prototype: the real app reads the caption, the transcript and frames from the video." });
         return { ...r, imported_with: "video" };
       }
-      const r = saveRecipe({ ...genRecipe("Creamy Tuscan chicken"), description: `Imported from ${host}.`, source_url: b.url, tags: ["italian", "chicken"], notes: "Prototype: the real app reads the recipe from the page you link." });
+      const r = saveRecipe({ ...genRecipe("Creamy Tuscan chicken"), description: `Imported from ${host}.`, source_url: b.url, shared: true, tags: ["italian", "chicken"], notes: "Prototype: the real app reads the recipe from the page you link." });
       return { ...r, imported_with: "page data" };
     }
     if (seg[0] === "recipes" && id) {
