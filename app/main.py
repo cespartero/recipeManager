@@ -16,7 +16,7 @@ from .auth import family_id, me, require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-VERSION = "1.6.1"
+VERSION = "1.7.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -1069,6 +1069,99 @@ def create_token(body: TokenIn, request: Request):
 @api.delete("/tokens/{tid}")
 def revoke_token(tid: int):
     db.execute("DELETE FROM api_tokens WHERE id = ? AND user_id = ?", (tid, me()["id"]))
+    return {"ok": True}
+
+
+# ================================================================ problems and ideas for the admin
+
+FEEDBACK_KINDS = {"problem", "idea", "question"}
+FEEDBACK_STATUS = {"new", "in_progress", "done", "wont_do"}
+
+
+class FeedbackIn(BaseModel):
+    kind: str = "problem"
+    title: str
+    details: Optional[str] = None
+    page: Optional[str] = None
+    screenshot: Optional[str] = None  # a data: URL of a small image, made in the browser
+
+
+@api.post("/feedback")
+def send_feedback(body: FeedbackIn, request: Request):
+    u = me()
+    title = body.title.strip()[:150]
+    if not title:
+        raise HTTPException(400, "Give it a short title.")
+    if body.kind not in FEEDBACK_KINDS:
+        raise HTTPException(400, "Choose problem, idea or question.")
+    shot = body.screenshot
+    if shot and not (shot.startswith("data:image/") and len(shot) < 1_500_000):
+        raise HTTPException(400, "The screenshot must be an image under about 1 MB.")
+    since = (date.fromisoformat(today()) - timedelta(days=1)).isoformat()
+    if db.one("SELECT COUNT(*) AS n FROM feedback WHERE user_id = ? AND created_at >= ?", (u["id"], since))["n"] >= 20:
+        raise HTTPException(429, "That's a lot of reports in one day. Please try again tomorrow.")
+    fid = db.execute(
+        "INSERT INTO feedback(user_id, user_name, family_name, kind, title, details, page, app_version, device, screenshot, created_at, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (u["id"], u["display_name"], u.get("family_name"), body.kind, title, (body.details or "").strip()[:5000] or None,
+         (body.page or "")[:200] or None, VERSION, (request.headers.get("user-agent") or "")[:300], shot, db.now(), db.now()))
+    return {"id": fid}
+
+
+FEEDBACK_LIST = "SELECT id, kind, title, details, page, status, reply, created_at, updated_at, (screenshot IS NOT NULL) AS has_screenshot FROM feedback"
+
+
+@api.get("/feedback/mine")
+def my_feedback():
+    return {"items": db.all_rows(FEEDBACK_LIST + " WHERE user_id = ? ORDER BY created_at DESC LIMIT 50", (me()["id"],))}
+
+
+@api.get("/admin/feedback")
+def admin_feedback(status: str = "open"):
+    require_admin()
+    where = {"open": "status IN ('new', 'in_progress')", "all": "1=1"}.get(status) or ("status = ?" if status in FEEDBACK_STATUS else "1=1")
+    params = (status,) if status in FEEDBACK_STATUS else ()
+    rows = db.all_rows("SELECT id, user_name, family_name, kind, title, details, page, app_version, device, status, reply, created_at, updated_at, "
+                       "(screenshot IS NOT NULL) AS has_screenshot FROM feedback WHERE " + where + " ORDER BY (status = 'new') DESC, created_at DESC LIMIT 300", params)
+    counts = {r["status"]: r["n"] for r in db.all_rows("SELECT status, COUNT(*) AS n FROM feedback GROUP BY status")}
+    return {"items": rows, "counts": counts}
+
+
+@api.get("/admin/feedback/count")
+def admin_feedback_count():
+    require_admin()
+    return {"new": db.one("SELECT COUNT(*) AS n FROM feedback WHERE status = 'new'")["n"]}
+
+
+@api.get("/feedback/{fid}/screenshot")
+def feedback_screenshot(fid: int):
+    """The screenshot, for the admin or the person who sent it."""
+    row = db.one("SELECT user_id, screenshot FROM feedback WHERE id = ?", (fid,))
+    if not row or not row["screenshot"] or not (me()["is_admin"] or row["user_id"] == me()["id"]):
+        raise HTTPException(404, "No screenshot")
+    return {"screenshot": row["screenshot"]}
+
+
+@api.patch("/admin/feedback/{fid}")
+def update_feedback(fid: int, body: dict):
+    require_admin()
+    upd = {}
+    if "status" in body:
+        if body["status"] not in FEEDBACK_STATUS:
+            raise HTTPException(400, "Unknown status")
+        upd["status"] = body["status"]
+    if "reply" in body:
+        upd["reply"] = (body["reply"] or "").strip()[:3000] or None
+    if upd:
+        upd["updated_at"] = db.now()
+        db.execute(f"UPDATE feedback SET {','.join(k + '=?' for k in upd)} WHERE id = ?", (*upd.values(), fid))
+    return {"ok": True}
+
+
+@api.delete("/admin/feedback/{fid}")
+def delete_feedback(fid: int):
+    require_admin()
+    db.execute("DELETE FROM feedback WHERE id = ?", (fid,))
     return {"ok": True}
 
 

@@ -195,7 +195,7 @@ async function route() {
   if (page === "help") { try { await renderHelp(); } catch (e) { fail(e); } window.scrollTo(0, 0); return; }
   if (!S.user) return;
   try {
-    if (page === "admin") { await renderAdmin(); window.scrollTo(0, 0); return; }
+    if (page === "admin") { await renderAdmin(a); window.scrollTo(0, 0); refreshInboxBadge(); return; }
     if (page === "ai-access" && S.user.family_id) { await renderAiAccess(); window.scrollTo(0, 0); return; }
     if (!S.user.family_id) { noFamilyPage(); return; }
     if (page === "plan") await renderPlan(a);
@@ -1475,9 +1475,12 @@ $("#userBtn").addEventListener("click", () => {
       ${u.family_id ? `<a class="btn" href="#/settings">${ic("sliders")} Family settings</a>
       <a class="btn" href="#/ai-access">${ic("link")} AI access (MCP)</a>` : ""}
       <a class="btn" href="#/help">${ic("book")} How to use Meal Planner</a>
+      <button class="btn" id="reportBtn">${ic("edit")} Report a problem or idea</button>
+      ${u.is_admin ? `<a class="btn" href="#/admin/inbox">${ic("check")} Inbox</a>` : ""}
       <button class="btn danger" id="signOut">${ic("undo")} Sign out</button>
     </div>`, (root) => {
     $$("a", root).forEach((a) => a.addEventListener("click", closeSheet));
+    $("#reportBtn", root).addEventListener("click", () => openReportSheet());
     $("#signOut", root).addEventListener("click", async () => {
       try { await POST("/auth/logout"); } catch { /* signed out anyway */ }
       showLogin();
@@ -1486,13 +1489,18 @@ $("#userBtn").addEventListener("click", () => {
 });
 
 /* ================================================================ admin: families and users */
-async function renderAdmin() {
+async function renderAdmin(tab) {
   if (!S.user?.is_admin) { location.hash = "#/plan"; return; }
+  if (tab === "inbox") {
+    view.innerHTML = `<div class="settings admin"><div class="pagehead"><h1>Admin</h1></div>${adminTabs("inbox")}<section class="card" id="inboxBox"><div class="finding"><span class="spinner"></span></div></section></div>`;
+    await renderInbox($("#inboxBox"));
+    return;
+  }
   const data = await GET("/admin/overview");
   const famName = (id) => data.families.find((f) => f.id === id)?.name;
   view.innerHTML = `
   <div class="settings admin">
-    <div class="pagehead"><h1>Families &amp; users</h1></div>
+    <div class="pagehead"><h1>Admin</h1></div>${adminTabs("people")}
     ${data.public_url ? "" : `<p class="small muted" style="margin-top:-8px">Invite links use the address you're on now. Set <code>PUBLIC_URL</code> on the stack so they always use your public address.</p>`}
     <section class="card">
       <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Families</h2><div class="spacer"></div><button class="btn small primary" id="newFam">${ic("plus")} New family</button></div>
@@ -1518,6 +1526,11 @@ async function renderAdmin() {
   $$("[data-fam]").forEach((b) => b.addEventListener("click", () => openFamilySheet(data.families.find((f) => f.id === Number(b.dataset.fam)), reload)));
   $("#newUser").addEventListener("click", () => openUserSheet(null, data.families, reload));
   $$("[data-user]").forEach((b) => b.addEventListener("click", () => openUserSheet(data.users.find((u) => u.id === Number(b.dataset.user)), data.families, reload, famName)));
+}
+
+function adminTabs(on) {
+  const n = Number($("#inboxBadge")?.textContent || 0);
+  return `<div class="seg admintabs"><a href="#/admin" class="${on === "people" ? "on" : ""}">Families &amp; users</a><a href="#/admin/inbox" class="${on === "inbox" ? "on" : ""}">Inbox${n && !$("#inboxBadge").hidden ? ` <b class="cnt">${n}</b>` : ""}</a></div>`;
 }
 
 function openFamilySheet(f, reload) {
@@ -1709,6 +1722,126 @@ function showNewToken(t) {
   $("#sheetWrap").addEventListener("click", function done(e) { if (e.target.closest("[data-close]")) { $("#sheetWrap").removeEventListener("click", done); renderAiAccess(); } });
 }
 
+/* ================================================================ report a problem or idea */
+const FB_KIND = { problem: "Something's not working", idea: "Idea or feature request", question: "Question" };
+const FB_STATUS = { new: "New", in_progress: "In progress", done: "Done", wont_do: "Won't do" };
+const fbStatusTag = (s) => `<span class="tag st-${s}">${FB_STATUS[s] || s}</span>`;
+
+/* shrink a picture in the browser so it uploads quickly (max 1400px, JPEG) */
+function shrinkImage(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1400 / Math.max(img.width, img.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL("image/jpeg", 0.8));
+    };
+    img.onerror = () => reject(new Error("That file isn't a picture we can read."));
+    img.src = URL.createObjectURL(file);
+  });
+}
+
+async function openReportSheet() {
+  const where = (location.hash || "#/plan").replace(/^#\/?/, "").split("?")[0] || "plan";
+  let shot = null;
+  openSheet(`
+    <h2>Report a problem or idea</h2>
+    <div class="sub">It goes to the app admin. They'll see it, and you can check back here for their reply.</div>
+    <form id="fbForm">
+      <div class="fbkind" id="fbKind">${[["problem", "ban", "Something's wrong"], ["idea", "sparkle", "Idea"], ["question", "book", "Question"]].map(([k, icon, v], i) => `<button type="button" data-k="${k}" class="${i ? "" : "on"}">${ic(icon)}<span>${v}</span></button>`).join("")}</div>
+      <label class="field" style="margin-top:12px"><span>Short title</span><input type="text" id="fbTitle" maxlength="150" required placeholder="e.g. Shopping list didn't add the onions" autofocus></label>
+      <label class="field"><span id="fbDetailsLbl">What happened? What did you expect?</span><textarea id="fbDetails" maxlength="5000" placeholder="The more detail the better"></textarea></label>
+      <label class="field"><span>Screenshot (optional)</span>
+        <span class="row"><label class="btn small" for="fbShot">${ic("plus")} <span id="fbShotLbl">Add a screenshot</span></label><input type="file" id="fbShot" accept="image/*" hidden></span>
+        <small>Helps a lot with problems. On a phone, take a screenshot first, then choose it here.</small></label>
+      <img id="fbPreview" class="fbpreview" hidden alt="Screenshot preview">
+      <p class="small muted">Sent with it: the screen you were on (<b>${esc(where)}</b>), the app version and your device type.</p>
+      <button class="btn primary" type="submit">${ic("check")} Send to admin</button>
+    </form>
+    <div id="fbMine"></div>`, (root) => {
+    let kind = "problem";
+    $$("#fbKind button", root).forEach((b) => b.addEventListener("click", () => {
+      kind = b.dataset.k; $$("#fbKind button", root).forEach((x) => x.classList.toggle("on", x === b));
+      $("#fbDetailsLbl", root).textContent = { problem: "What happened? What did you expect?", idea: "What would you like, and how would it help?", question: "What would you like to know?" }[kind];
+      $("#fbTitle", root).placeholder = { problem: "e.g. Shopping list didn't add the onions", idea: "e.g. Let me plan school lunches", question: "e.g. How do I change our serves?" }[kind];
+    }));
+    $("#fbShot", root).addEventListener("change", async (e) => {
+      const f = e.target.files[0]; if (!f) { shot = null; $("#fbPreview", root).hidden = true; return; }
+      try { shot = await shrinkImage(f); const p = $("#fbPreview", root); p.src = shot; p.hidden = false; $("#fbShotLbl", root).textContent = "Change screenshot"; } catch (x) { shot = null; fail(x); }
+    });
+    $("#fbForm", root).addEventListener("submit", (e) => {
+      e.preventDefault();
+      busy($("button[type=submit]", root), async () => {
+        try {
+          await POST("/feedback", { kind, title: $("#fbTitle", root).value, details: $("#fbDetails", root).value, page: where, screenshot: shot });
+          closeSheet(); toast("Thanks, it's been sent to the admin", 4000);
+        } catch (x) { fail(x); }
+      }, "Sending…");
+    });
+    GET("/feedback/mine").then(({ items }) => {
+      if (!items.length || !root.isConnected) return;
+      $("#fbMine", root).innerHTML = `<div class="label" style="margin-top:22px">Your earlier reports</div>
+        <ul class="alist">${items.map((f) => `<li><div class="ainfo"><b>${esc(f.title)}</b>
+          <span class="small muted">${FB_KIND[f.kind] || f.kind} · ${ago(f.created_at.slice(0, 10))}</span>
+          ${f.reply ? `<span class="fbreply">${ic("sparkle")}<span><b>Admin:</b> ${esc(f.reply)}</span></span>` : ""}</div>${fbStatusTag(f.status)}</li>`).join("")}</ul>`;
+    }).catch(() => {});
+  });
+}
+
+/* ---- admin inbox */
+let inboxFilter = "open";
+async function renderInbox(box) {
+  const data = await GET(`/admin/feedback?status=${inboxFilter}`);
+  const c = data.counts, open = (c.new || 0) + (c.in_progress || 0);
+  box.innerHTML = `
+    <div class="row" style="margin-bottom:12px"><span class="seg" id="ibFilter">
+      ${[["open", `Open (${open})`], ["done", `Done (${c.done || 0})`], ["wont_do", `Won't do (${c.wont_do || 0})`], ["all", "All"]].map(([k, v]) => `<button data-f="${k}" class="${inboxFilter === k ? "on" : ""}">${v}</button>`).join("")}
+    </span></div>
+    ${data.items.length ? `<ul class="alist inbox">${data.items.map((f) => `
+      <li data-fb="${f.id}" class="${f.status === "new" ? "isnew" : ""}" tabindex="0">
+        <span class="fbicon k-${f.kind}">${ic(f.kind === "idea" ? "sparkle" : f.kind === "question" ? "book" : "ban")}</span>
+        <div class="ainfo"><b>${esc(f.title)}</b>
+          <span class="small muted">${esc(f.user_name)}${f.family_name ? ` · ${esc(f.family_name)}` : ""} · ${ago(f.created_at.slice(0, 10))}${f.has_screenshot ? " · screenshot" : ""}</span>
+          ${f.details ? `<span class="small fbsnip">${esc(f.details.slice(0, 140))}${f.details.length > 140 ? "…" : ""}</span>` : ""}</div>
+        ${fbStatusTag(f.status)}</li>`).join("")}</ul>`
+      : `<div class="empty">${ic("check")}<br>${inboxFilter === "open" ? "Nothing waiting. All caught up!" : "Nothing here."}</div>`}`;
+  $$("#ibFilter button", box).forEach((b) => b.addEventListener("click", () => { inboxFilter = b.dataset.f; renderInbox(box).catch(fail); }));
+  $$("[data-fb]", box).forEach((li) => li.addEventListener("click", () => openFeedback(data.items.find((f) => f.id === Number(li.dataset.fb)), () => { renderInbox(box).catch(fail); refreshInboxBadge(); })));
+}
+function openFeedback(f, reload) {
+  openSheet(`
+    <h2>${esc(f.title)}</h2>
+    <div class="sub">${FB_KIND[f.kind] || f.kind} · from <b>${esc(f.user_name)}</b>${f.family_name ? ` (${esc(f.family_name)})` : ""} · ${fmtDay(f.created_at.slice(0, 10))}</div>
+    ${f.details ? `<p style="white-space:pre-wrap;margin-top:0">${esc(f.details)}</p>` : `<p class="muted">No details given.</p>`}
+    <div id="fbShotBox"></div>
+    <p class="small muted">Screen: ${esc(f.page || "unknown")} · app v${esc(f.app_version || "?")}<br>${esc(f.device || "")}</p>
+    <div class="label">Status</div>
+    <span class="seg" id="fbSt">${Object.entries(FB_STATUS).map(([k, v]) => `<button data-s="${k}" class="${f.status === k ? "on" : ""}">${v}</button>`).join("")}</span>
+    <label class="field" style="margin-top:14px"><span>Reply to ${esc(f.user_name)}</span><textarea id="fbReply" placeholder="They'll see this under their report">${esc(f.reply)}</textarea></label>
+    <div class="row"><button class="btn primary" id="fbSave">Save</button><div class="spacer"></div><button class="btn ghost danger" id="fbDel">${ic("trash")} Delete</button></div>`,
+  (root) => {
+    let status = f.status === "new" ? "in_progress" : f.status;  // opening a new report moves it to In progress unless you choose otherwise
+    $$("#fbSt button", root).forEach((b) => b.classList.toggle("on", b.dataset.s === status));
+    $$("#fbSt button", root).forEach((b) => b.addEventListener("click", () => { status = b.dataset.s; $$("#fbSt button", root).forEach((x) => x.classList.toggle("on", x === b)); }));
+    if (f.has_screenshot) GET(`/feedback/${f.id}/screenshot`).then((r) => { if (root.isConnected) $("#fbShotBox", root).innerHTML = `<a href="${esc(r.screenshot)}" target="_blank" rel="noopener"><img class="fbpreview" src="${esc(r.screenshot)}" alt="Screenshot"></a>`; }).catch(() => {});
+    $("#fbSave", root).addEventListener("click", async () => {
+      try { await PATCH(`/admin/feedback/${f.id}`, { status, reply: $("#fbReply", root).value }); closeSheet(); toast("Saved"); reload(); } catch (x) { fail(x); }
+    });
+    $("#fbDel", root).addEventListener("click", async () => {
+      if (!(await askConfirm(`Delete “${f.title}”?`, "Delete"))) return;
+      try { await DEL(`/admin/feedback/${f.id}`); toast("Deleted"); reload(); } catch (x) { fail(x); }
+    });
+  });
+}
+async function refreshInboxBadge() {
+  const b = $("#inboxBadge");
+  if (!b || !S.user?.is_admin) return;
+  try { const { new: n } = await GET("/admin/feedback/count"); b.hidden = !n; b.textContent = n; } catch { /* not important */ }
+}
+
 /* ================================================================ user guide */
 function mdInline(s) {
   return esc(s)
@@ -1763,6 +1896,7 @@ async function renderHelp() {
   view.innerHTML = `
     <div class="guide">
       ${S.user ? "" : `<div class="row" style="margin-bottom:10px"><a class="btn ghost small" href="/">${ic("left")} Back to sign in</a></div>`}
+      ${S.user ? `<div class="card gfeedback"><span>Something not working, or got an idea?</span><button class="btn small" id="helpReport">${ic("edit")} Report a problem or idea</button></div>` : ""}
       <div class="gsearch card"><input type="search" id="gq" placeholder="Search the guide, e.g. shopping list, invite, notes…" aria-label="Search the guide"><span id="gcount" class="small muted"></span></div>
       <nav class="card gtoc" aria-label="Contents" id="gtoc"><b>Contents</b><ol>${toc.map((t) => `<li><a href="#" data-goto="g-${slug(t)}">${esc(t)}</a></li>`).join("")}</ol></nav>
       <article class="card gbody"><div id="gintro">${mdToHtml(intro)}</div>${sections}<p id="gnone" class="muted" hidden>Nothing in the guide matches that. Try another word, like "recipe", "list" or "code".</p></article>
@@ -1801,6 +1935,7 @@ async function renderHelp() {
     $("#gcount").textContent = words.length ? `${shown} section${shown === 1 ? "" : "s"}` : "";
   };
   $("#gq").addEventListener("input", search);
+  $("#helpReport")?.addEventListener("click", () => openReportSheet());
   $$("[data-goto]").forEach((x) => x.addEventListener("click", (e) => { e.preventDefault(); document.getElementById(x.dataset.goto)?.scrollIntoView({ behavior: "smooth", block: "start" }); }));
   try { localStorage.setItem("guideSeen", "1"); } catch { /* private mode */ }
 }
@@ -1837,6 +1972,7 @@ async function startApp(hash) {
   if (hash) history.replaceState(null, "", hash);
   await route();
   maybeOfferGuide();
+  refreshInboxBadge();
   if (pending && S.user.family_id) { location.hash = "#/recipes"; await importUrl(pending); }
 }
 async function boot() {

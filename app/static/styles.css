@@ -454,3 +454,30 @@ body.signed-out .helpbtn { margin-left: auto; }
   .helpbtn span { display: none; }
   .helpbtn + .userbtn { margin-left: 4px; }
 }
+
+/* ---------- reports and admin inbox ---------- */
+.fbkind { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.fbkind button { display: flex; flex-direction: column; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 10px 4px; font-size: 13.5px; font-weight: 700; cursor: pointer; color: var(--ink); min-height: 64px; }
+.fbkind button.on { border-color: var(--basil); background: var(--basil-soft); color: var(--basil); box-shadow: 0 0 0 1px var(--basil); }
+.fbkind .ic { width: 20px; height: 20px; }
+.fbpreview { display: block; max-width: 100%; max-height: 260px; border-radius: 10px; border: 1px solid var(--line); margin: 4px 0 10px; }
+.fbreply { display: flex; gap: 6px; font-size: 13.5px; background: var(--butter-soft); border-radius: 8px; padding: 6px 8px; margin-top: 4px; }
+.fbreply .ic { width: 14px; height: 14px; color: #b38a00; flex: none; margin-top: 2px; }
+.admintabs { margin-bottom: 14px; }
+.admintabs a { padding: 8px 16px; text-decoration: none; color: var(--ink); font-weight: 600; font-size: 14px; display: inline-flex; gap: 6px; align-items: center; min-height: 40px; }
+.admintabs a.on { background: var(--basil); color: #fff; }
+.admintabs .cnt { background: var(--tomato); color: #fff; border-radius: 999px; font-size: 11px; padding: 0 6px; line-height: 18px; }
+.inbox li { cursor: pointer; border-radius: 10px; }
+.inbox li:hover { background: var(--paper); }
+.inbox li.isnew b:first-child::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--tomato); margin-right: 6px; vertical-align: 1px; }
+.fbicon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; flex: none; background: var(--tomato-soft); color: var(--tomato); }
+.fbicon.k-idea { background: var(--butter-soft); color: #8a6a00; }
+.fbicon.k-question { background: var(--basil-soft); color: var(--basil); }
+.fbicon .ic { width: 18px; height: 18px; }
+.fbsnip { color: var(--muted); }
+.tag.st-new { background: var(--tomato-soft); color: var(--tomato); }
+.tag.st-in_progress { background: var(--butter-soft); color: #8a6a00; }
+.tag.st-done { background: var(--basil-soft); color: var(--basil); }
+.tag.st-wont_do { background: var(--paper); color: var(--muted); }
+.gfeedback { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; font-weight: 600; }
+.gfeedback span { flex: 1 1 200px; }

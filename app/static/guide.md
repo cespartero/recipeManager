@@ -162,6 +162,17 @@ Your name, at the top right, opens your account menu, with this guide, family se
 - **Keep your tweaks in "Our notes"**, or save a copy, rather than changing a shared recipe that other families rely on.
 - **Use day notes** (the **Note** button on each day) for anything that changes dinner plans.
 
+## Report a problem or suggest an idea
+
+Something not working, or an idea that would make the app better? Tap your name at the top right and choose **Report a problem or idea** (it's also at the top of this guide).
+
+- Pick **Something's wrong**, **Idea** or **Question**, give it a short title and say what happened or what you'd like.
+- **Add a screenshot** if you can. For problems it helps a lot.
+- It goes to the person who looks after the app. The screen you were on and the app version are sent with it, so you don't need to explain where you were.
+- Open the same form later to see **your earlier reports**, whether they've been looked at, and any reply.
+
+![Reporting a problem, with an optional screenshot.](guide/report.webp)
+
 ## Common questions
 
 **I can't edit a recipe.** Another family added it, so only they (or the admin) can change it. Choose **Save a copy to edit** to make your own version. You can always add your own notes and rating.

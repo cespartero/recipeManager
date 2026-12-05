@@ -59,6 +59,10 @@
     shop: [],
     nextId: 1000,
     signedIn: true,
+    feedback: [
+      { id: 501, user_id: 3, user_name: "Linh", family_name: "Nguyen family", kind: "idea", title: "Plan school lunches too", details: "Would love to plan the kids' lunchboxes for the week.", page: "plan", app_version: "1.7.0", device: "Android phone", status: "new", reply: null, created_at: now(), updated_at: now(), has_screenshot: false },
+      { id: 502, user_id: 2, user_name: "Samantha", family_name: "Espartero family", kind: "problem", title: "Onions missing from shopping list", details: "I added the week's meals but the onions didn't show up.", page: "shopping", app_version: "1.7.0", device: "Android phone", status: "in_progress", reply: "Onions were on our pantry staples, I've taken them off.", created_at: now(), updated_at: now(), has_screenshot: false },
+    ],
     notes: {},
     families: [{ id: 1, name: "Espartero family", created_at: now() }, { id: 2, name: "Nguyen family", created_at: now() }],
     users: [
@@ -234,11 +238,22 @@
   async function handle(method, path, q, b) {
     const seg = path.split("/").filter(Boolean); // e.g. ["recipes","3"]
     const id = Number(seg[1]);
-    if (path === "/status") return { version: "1.6.1 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
+    if (path === "/status") return { version: "1.7.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
     if (path === "/auth/login") { await wait(500); if (!/^\d{6}$/.test(b.code || "")) throw [401, "That username and code don't match. (Prototype: any 6 digits work.)"]; db.signedIn = true; return { user: meUser() }; }
     if (path === "/auth/logout") { db.signedIn = false; return { ok: true }; }
     if (!db.signedIn) throw [401, "Please sign in."];
     if (path === "/auth/me") return { user: meUser() };
+    if (path === "/feedback" && method === "POST") { db.feedback.unshift({ id: db.nextId++, user_id: 1, user_name: "Carlo", family_name: "Espartero family", kind: b.kind, title: b.title, details: b.details, page: b.page, app_version: "1.7.0", device: navigator.userAgent, status: "new", reply: null, created_at: now(), updated_at: now(), has_screenshot: !!b.screenshot, shot: b.screenshot }); return { id: 1 }; }
+    if (path === "/feedback/mine") return { items: db.feedback.filter((f) => f.user_id === 1) };
+    if (path === "/admin/feedback/count") return { new: db.feedback.filter((f) => f.status === "new").length };
+    if (path === "/admin/feedback" && method === "GET") {
+      const st = q.get("status") || "open";
+      const items = db.feedback.filter((f) => st === "all" || (st === "open" ? ["new", "in_progress"].includes(f.status) : f.status === st));
+      const counts = {}; db.feedback.forEach((f) => (counts[f.status] = (counts[f.status] || 0) + 1));
+      return { items, counts };
+    }
+    if (seg[0] === "feedback" && seg[2] === "screenshot") return { screenshot: db.feedback.find((f) => f.id === id)?.shot };
+    if (seg[0] === "admin" && seg[1] === "feedback") { const fid = Number(seg[2]); if (method === "DELETE") db.feedback = db.feedback.filter((f) => f.id !== fid); else Object.assign(db.feedback.find((f) => f.id === fid), b); return { ok: true }; }
     if (path === "/admin/overview") return { ...overview(), public_url: "https://meals.example.com" };
     if (path === "/admin/families" && method === "POST") { db.families.push({ id: db.nextId++, name: b.name, created_at: now() }); return {}; }
     if (seg[0] === "admin" && seg[1] === "families") { const fid = Number(seg[2]); if (method === "DELETE") { db.families = db.families.filter((f) => f.id !== fid); db.users.forEach((u) => u.family_id === fid && (u.family_id = null)); } else db.families.find((f) => f.id === fid).name = b.name; return { ok: true }; }

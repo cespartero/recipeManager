@@ -254,6 +254,11 @@ def main():
             pa = phone("alex", alex_secret)
             pa.goto(B + f"/#/recipe/{ids['Beef pho']}"); pa.wait_for_timeout(800)
             pa.evaluate("window.scrollTo(0, 0)"); shoot(pa, "other-familys-recipe")
+            pa.goto(B + "/#/shopping"); pa.wait_for_timeout(700)
+            pa.click("#userBtn"); pa.click("#reportBtn"); pa.wait_for_timeout(300)
+            pa.fill("#fbTitle", "Onions didn't go on the list"); pa.fill("#fbDetails", "I added this week's meals but the onions for the tacos are missing.")
+            shoot(pa, "report")
+            pa.keyboard.press("Escape")
             pa.goto(B + f"/#/recipe/{ids['Beef tacos']}"); pa.wait_for_timeout(800)
             pa.locator("#notesBtn").scroll_into_view_if_needed(); shoot(pa, "our-notes")
             # settings, account menu, admin

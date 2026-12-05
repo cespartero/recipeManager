@@ -52,6 +52,25 @@ CREATE TABLE IF NOT EXISTS api_tokens (
     last_used TEXT
 );
 
+-- Problems, ideas and questions people send to the app admin.
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    user_name TEXT NOT NULL,
+    family_name TEXT,
+    kind TEXT NOT NULL DEFAULT 'problem',
+    title TEXT NOT NULL,
+    details TEXT,
+    page TEXT,
+    app_version TEXT,
+    device TEXT,
+    screenshot TEXT,
+    status TEXT NOT NULL DEFAULT 'new',
+    reply TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 -- One-time links that let a user add their authenticator from anywhere.
 CREATE TABLE IF NOT EXISTS invites (
     token_hash TEXT PRIMARY KEY,
