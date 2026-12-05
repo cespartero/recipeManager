@@ -120,6 +120,7 @@ You can also type a wish such as "cheap week" or "use up the pumpkin".
 
 ![Choosing which meals to shop for. Meals already added are marked and left unticked.](guide/list-picker.webp)
 - **Or add one meal or recipe:** tap a meal on the plan (or open a recipe) and choose **Add to list**.
+- **Every ingredient knows its aisle.** When a recipe is added, each ingredient is put in its supermarket aisle (Fruit & Veg, Meat & Seafood, Pantry…). Recipes show their ingredients **By aisle**, or switch to **Recipe order** to cook from. If something lands in the wrong aisle, tap it on your shopping list and change it. The app remembers, and it goes in that aisle for every family from then on.
 - **Amounts are added up** across meals. Two recipes that each need an onion become "2 brown onions".
 - **Pantry staples are skipped:** things you always have (salt, oil, flour) are set in **Family settings** and won't clutter the list.
 - **Group by Aisle or Meal:** **Aisle** follows the supermarket (fruit and veg, meat, dairy…). **Meal** shows each planned meal and its day with its own ingredients, and **Tick all** clears one meal at once. An ingredient shared by two meals shows under both, marked "also for…", with the total amount.

@@ -110,7 +110,7 @@
     ["Herbs & Spices", /cumin|paprika|oregano|cinnamon|peppercorn|bay lea|seasoning|ground coriander|turmeric/],
     ["Pantry", /rice|pasta|spaghetti|sauce|stock|paste|passata|can|tin|chickpea|coconut|honey|vinegar|sugar|oil|gravy|noodle/],
   ];
-  const ORDER = ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Other"];
+  const ORDER = ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Drinks", "Household", "Other"];
   const num = (s) => s.trim().split(/\s+/).reduce((t, p) => t + (p.includes("/") ? Number(p.split("/")[0]) / Number(p.split("/")[1]) : Number(p)), 0);
   function parse(line) {
     let l = line.trim();
@@ -172,7 +172,7 @@
   const stats = (r) => {
     const past = db.plan.filter((p) => p.recipe_id === r.id && p.date <= T && p.status !== "skipped").map((p) => p.date).sort();
     const fut = db.plan.filter((p) => p.recipe_id === r.id && p.date > T).map((p) => p.date).sort();
-    return { ...r, tags: [...r.tags], ingredients: [...r.ingredients], instructions: [...r.instructions], can_edit: true, added_by_family: "Espartero family", times_cooked: past.length, last_cooked: past.at(-1) || null, next_planned: fut[0] || null };
+    return { ...r, tags: [...r.tags], ingredients: [...r.ingredients], aisles: r.ingredients.map((l) => (/:\s*$/.test(l.trim()) ? null : cat(parse(l).name))), instructions: [...r.instructions], can_edit: true, added_by_family: "Espartero family", times_cooked: past.length, last_cooked: past.at(-1) || null, next_planned: fut[0] || null };
   };
   const entry = (e) => {
     const r = db.recipes.find((x) => x.id === e.recipe_id);
@@ -238,7 +238,7 @@
   async function handle(method, path, q, b) {
     const seg = path.split("/").filter(Boolean); // e.g. ["recipes","3"]
     const id = Number(seg[1]);
-    if (path === "/status") return { version: "1.8.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
+    if (path === "/status") return { version: "1.9.0 (prototype)", ai: true, model: "claude-sonnet-5-5", today: T, needs_setup: false };
     if (path === "/auth/login") { await wait(500); if (!/^\d{6}$/.test(b.code || "")) throw [401, "That username and code don't match. (Prototype: any 6 digits work.)"]; db.signedIn = true; return { user: meUser() }; }
     if (path === "/auth/logout") { db.signedIn = false; return { ok: true }; }
     if (!db.signedIn) throw [401, "Please sign in."];

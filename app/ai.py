@@ -258,6 +258,26 @@ def tidy_list(items: list[dict]) -> dict:
     )
 
 
+def categorise_ingredients(names: list[str], aisles: list[str]) -> dict[int, str]:
+    """{index: aisle} for each ingredient name."""
+    schema = {
+        "type": "object",
+        "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
+            "i": {"type": "integer", "description": "The ingredient's number from the list"},
+            "aisle": {"type": "string", "enum": aisles}}, "required": ["i", "aisle"]}}},
+        "required": ["items"],
+    }
+    out = call_tool(
+        "You sort recipe ingredients into the supermarket aisle an Australian shopper would find them in "
+        "(Woolworths or Coles). Fresh herbs are Fruit & Veg; dried herbs and spices are Herbs & Spices; tinned, "
+        "jarred and dry goods, oils, sauces and stock are Pantry; deli meats are Meat & Seafood; drinks for the recipe "
+        "such as wine or beer are Drinks; foil, baking paper and skewers are Household. Use Other only if nothing fits.",
+        "Put every ingredient in an aisle:\n" + "\n".join(f"{i}. {n}" for i, n in enumerate(names)),
+        "sort_ingredients", "Report the aisle for each ingredient.", schema, max_tokens=60 + 25 * len(names),
+    )
+    return {int(x["i"]): x["aisle"] for x in out.get("items", []) if isinstance(x, dict) and "i" in x}
+
+
 # ---------------------------------------------------------------- finding real recipes on the web
 
 FIND_SCHEMA = {

@@ -159,6 +159,8 @@ const ago = (s) => {
   return `${Math.round(days / 30)} months ago`;
 };
 
+const AISLES = ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Drinks", "Household", "Other"];
+
 /* scale "1 1/2 cups flour" by a factor, for display only */
 const UF = { "½": .5, "⅓": 1 / 3, "⅔": 2 / 3, "¼": .25, "¾": .75, "⅛": .125, "⅜": .375, "⅝": .625, "⅞": .875 };
 function fmtNum(q) {
@@ -1202,6 +1204,7 @@ async function renderRecipe(id) {
       <div>
         <div class="row"><h2>Ingredients</h2><div class="spacer"></div>
           <span class="stepper"><button data-s="-1" aria-label="Fewer">−</button><span id="srv"></span><button data-s="1" aria-label="More">+</button></span></div>
+        ${r.aisles?.some(Boolean) ? `<div class="row" style="margin:6px 0 0"><span class="seg" id="ingView"><button data-v="aisle">By aisle</button><button data-v="recipe">Recipe order</button></span></div>` : ""}
         <ul class="ings" id="ings"></ul>
         <p class="small muted">Untick anything you already have before adding to the list.</p>
       </div>
@@ -1215,9 +1218,26 @@ async function renderRecipe(id) {
   const drawIngs = () => {
     const f = base ? servings / base : 1;
     $("#srv").textContent = `${servings} serves`;
-    const checked = $$("#ings input").map((x) => x.checked);
-    $("#ings").innerHTML = r.ingredients.map((l, i) => `<li><input type="checkbox" data-i="${i}" ${checked[i] === false ? "" : "checked"}><span>${esc(showQty(l, f))}</span></li>`).join("");
+    const checked = {};
+    $$("#ings input").forEach((x) => { checked[x.dataset.i] = x.checked; });
+    const li = (i) => `<li><input type="checkbox" data-i="${i}" ${checked[i] === false ? "" : "checked"}><span>${esc(showQty(r.ingredients[i], f))}</span></li>`;
+    const byAisle = ingView === "aisle" && r.aisles?.some(Boolean);
+    $$("#ingView button").forEach((b) => b.classList.toggle("on", b.dataset.v === (byAisle ? "aisle" : "recipe")));
+    if (!byAisle) {
+      $("#ings").innerHTML = r.ingredients.map((l, i) => (r.aisles?.[i] === null && /:\s*$/.test(l) ? `<li class="ing-h">${esc(l.replace(/:\s*$/, ""))}</li>` : li(i))).join("");
+      return;
+    }
+    const groups = {};
+    r.ingredients.forEach((_, i) => { const a = r.aisles[i]; if (a) (groups[a] ||= []).push(i); });
+    const order = Object.keys(groups).sort((a, b) => (AISLES.indexOf(a) + 1 || 99) - (AISLES.indexOf(b) + 1 || 99));
+    $("#ings").innerHTML = order.map((a) => `<li class="ing-h">${esc(a)}</li>${groups[a].map(li).join("")}`).join("");
   };
+  let ingView = (() => { try { return localStorage.getItem("mp_ingView") || "aisle"; } catch { return "aisle"; } })();
+  $$("#ingView button").forEach((b) => b.addEventListener("click", () => {
+    ingView = b.dataset.v;
+    try { localStorage.setItem("mp_ingView", ingView); } catch { /* private mode */ }
+    drawIngs();
+  }));
   drawIngs();
   $$("[data-s]").forEach((b) => b.addEventListener("click", () => { servings = Math.max(1, servings + Number(b.dataset.s)); drawIngs(); }));
   bindStars(view, async (v) => { try { await PATCH(`/recipes/${r.id}`, { rating: v }); } catch (e) { fail(e); } });

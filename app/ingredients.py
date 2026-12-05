@@ -89,7 +89,7 @@ CATEGORIES = [
         "jam", "cereal", "crackers", "tahini", "sriracha", "hoisin", "worcestershire", "wine", "cous cous",
     ]),
 ]
-CATEGORY_ORDER = ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Other"]
+CATEGORY_ORDER = ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Drinks", "Household", "Other"]
 
 NUM = r"(?:\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)"
 QTY_RE = re.compile(rf"^({NUM})(?:\s*(?:-|–|to)\s*({NUM}))?\s*")
@@ -218,6 +218,7 @@ def display(qty: float | None, unit: str | None, name: str) -> str:
         if glued and parts:
             parts[-1] += unit
         else:
-            parts.append(unit + ("s" if qty and qty > 1 and unit in ("cup", "can", "clove", "bunch", "slice", "packet", "sprig", "stalk", "jar", "sheet", "fillet", "rasher", "piece", "head") else ""))
+            plural = qty and qty > 1 and unit in ("cup", "can", "clove", "bunch", "slice", "packet", "sprig", "stalk", "jar", "sheet", "fillet", "rasher", "piece", "head")
+            parts.append(unit + ("es" if unit.endswith(("ch", "sh")) else "s") if plural else unit)
     parts.append(name)
     return " ".join(parts)

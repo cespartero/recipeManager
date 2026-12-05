@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import ai, auth, db, importer, mcp_server, video
+from . import ai, aisles, auth, db, importer, mcp_server, video
 from . import ingredients as ing
 from .auth import family_id, me, require_admin
 
@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -45,6 +45,9 @@ api = APIRouter(prefix="/api", dependencies=[Depends(auth.require_user)])
 def startup():
     db.init()
     auth.setup_code()  # prints the first-run code to the log on a fresh install
+    # sort any ingredients not seen before into supermarket aisles, in the background
+    import threading
+    threading.Thread(target=aisles.sort_library, daemon=True).start()
 
 
 @app.exception_handler(ai.AIError)
@@ -255,6 +258,7 @@ def get_recipe(rid: int):
     r = db.one(RECIPE_STATS + " WHERE r.id = :id", _stats_params(id=rid))
     if not r:
         raise HTTPException(404, "Recipe not found")
+    r["aisles"] = aisles.for_lines(r["ingredients"])
     return r
 
 
@@ -294,6 +298,7 @@ def _save_recipe(body: dict, rid: int | None = None) -> dict:
         db.execute("UPDATE plan_entries SET title = ? WHERE recipe_id = ?", (body["title"], rid))
     if me()["family_id"] and any(body.get(k) for k in FAMILY_FIELDS):
         _save_family_view(rid, body)
+    aisles.ensure_later(body.get("ingredients") or [])  # new ingredients get their aisle shortly after
     return get_recipe(rid)
 
 
@@ -374,6 +379,7 @@ def import_recipe(body: ImportIn):
     if not body.save:
         return data
     via = data.pop("imported_with", None)
+    aisles.ensure_lines(data.get("ingredients") or [])  # imported recipes arrive with every ingredient in its aisle
     r = _save_recipe(data)
     _attach_to_plan(r, body.plan_entry_id)
     r["imported_with"] = via
@@ -755,7 +761,7 @@ def _add_lines(lines: list[str], factor: float, source: str | None, skip_staples
     added, merged, skipped = 0, 0, []
     with db.connect() as c:
         for line in lines:
-            if not line or not line.strip():
+            if aisles.is_heading(line):  # blank, or "For the sauce:"
                 continue
             p = ing.parse(line)
             if staples and (p["key"] in staples or p["key"] in ("salt pepper", "water")):
@@ -776,7 +782,7 @@ def _add_lines(lines: list[str], factor: float, source: str | None, skip_staples
             else:
                 c.execute(
                     "INSERT INTO shopping_items(family_id, name, key, qty, unit, category, sources, created_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (fid, p["name"], p["key"], qty, unit, ing.categorise(p["name"]), json.dumps([source] if source else []), db.now()))
+                    (fid, p["name"], p["key"], qty, unit, aisles.lookup(p["name"]), json.dumps([source] if source else []), db.now()))
                 added += 1
     return {"added": added, "merged": merged, "skipped": skipped}
 
@@ -802,6 +808,7 @@ class ItemIn(BaseModel):
 @api.post("/shopping/item")
 def add_item(body: ItemIn):
     res = _add_lines([body.text], 1, None, skip_staples=False)
+    aisles.ensure_later([body.text])
     return {**res, **shopping()}
 
 
@@ -870,6 +877,9 @@ def patch_item(iid: int, body: dict):
         db.execute("UPDATE shopping_items SET checked = ? WHERE id = ? AND family_id = ?", (1 if body["checked"] else 0, iid, fid))
     if "category" in body:
         db.execute("UPDATE shopping_items SET category = ? WHERE id = ? AND family_id = ?", (body["category"], iid, fid))
+        row = db.one("SELECT key FROM shopping_items WHERE id = ? AND family_id = ?", (iid, fid))
+        if row:  # remembered for everyone from now on
+            aisles.remember(row["key"], body["category"], "user", is_key=True)
     return shopping()
 
 
@@ -896,7 +906,7 @@ def tidy():
         return shopping()
     out = ai.tidy_list([{"id": r["id"], "text": r["text"], "for": r["sources"]} for r in rows])
     by_id = {r["id"]: r for r in rows}
-    seen = set()
+    seen, learned = set(), []
     with db.connect() as c:
         for item in out.get("items", []):
             ids = [i for i in item.get("ids", []) if i in by_id and i not in seen]
@@ -907,8 +917,11 @@ def tidy():
             srcs = list(dict.fromkeys(s for i in ids for s in by_id[i]["sources"]))
             c.execute("UPDATE shopping_items SET name=?, key=?, qty=?, unit=?, category=?, sources=? WHERE id=? AND family_id=?",
                       (p["name"], p["key"], p["qty"], p["unit"], item.get("category", "Other"), json.dumps(srcs), ids[0], fid))
+            learned.append((p["key"], item.get("category", "Other")))
             for extra in ids[1:]:
                 c.execute("DELETE FROM shopping_items WHERE id = ? AND family_id = ?", (extra, fid))
+    for key, cat in learned:
+        aisles.remember(key, cat, "ai", is_key=True)
     return shopping()
 
 

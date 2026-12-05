@@ -149,6 +149,14 @@ CREATE TABLE IF NOT EXISTS shopping_items (
 );
 CREATE INDEX IF NOT EXISTS idx_shop_family ON shopping_items(family_id);
 
+-- Which supermarket aisle each ingredient is in, shared by everyone. source: 'ai' or 'user' (a person's choice wins).
+CREATE TABLE IF NOT EXISTS ingredient_aisles (
+    key TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    source TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
