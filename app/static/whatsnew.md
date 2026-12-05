@@ -1,0 +1,49 @@
+# What's new
+
+The latest changes to Meal Planner, newest first.
+
+## 1.11.0: What's new
+- This page, linked from the bottom of every screen, so you can see what's changed after each update.
+- It shows the latest 5 versions, with older ones on a separate **Older versions** page.
+
+## 1.10.0: Family-only recipes
+- A **Share with all families / Make family only** switch on every recipe.
+- Recipes you type in and "our version" copies start family only; imported recipes start shared.
+- Family-only recipes are hidden from other families everywhere, including the AI tools.
+- A shared recipe another family is already using can't be made family only.
+
+## 1.9.1: Bigger plan boxes
+- 4 days per row on wide screens, so a week runs to 2 rows.
+- Taller day boxes and bigger meal cards on phones.
+
+## 1.9.0: Supermarket aisles
+- Every ingredient is sorted into its aisle by AI, including all existing recipes.
+- Answers are remembered, so each ingredient is only looked up once.
+- Moving an item to another aisle on the shopping list is remembered for every family.
+- Recipe pages can show ingredients **By aisle** or in **Recipe order**.
+- New Drinks and Household aisles.
+- Headings like "For the sauce:" no longer end up on the shopping list, and the list says "bunches" rather than "bunchs".
+
+## 1.8.0: Metric or imperial
+- A **Units** setting per family.
+- Recipes, method temperatures and tin sizes, and the shopping list are shown in your units, with sensible kitchen rounding.
+- Recipes are stored as written, so each family sees them in its own units.
+- Fixed the "New here?" prompt, which was squashed on phones and had an invisible ✕.
+
+## 1.7.1
+- The app now reuses repeated parts of its AI requests instead of resending them, so meal suggestions and online recipe searches cost less and come back faster.
+
+## 1.7.0: Report a problem or idea
+- A form for users to report a problem or suggest an idea, with an optional screenshot.
+- An **Inbox** in Admin, with an unread count on the Admin tab.
+
+## 1.6.1
+- A **Help** button (?) in the top bar on every screen.
+
+## 1.6.0: User guide
+- A built-in guide written for users, with pictures and search. It explains to add the recipe before you plan it, and what's private to your family and what's shared.
+- New users get a "New here?" prompt to read it.
+- Days on the plan have a visible **Note** button, rather than one hidden in the ⋯ menu.
+
+## 1.5.1 – 1.5.2: AI tools
+- Connected AI tools can now create, update and delete recipes, not just read them.

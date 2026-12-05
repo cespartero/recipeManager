@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {

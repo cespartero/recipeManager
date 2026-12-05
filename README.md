@@ -154,3 +154,9 @@ DB_PATH=./data/dev.db uvicorn app.main:app --reload
 - `tools/guide_screenshots.py`: retakes the user guide's pictures
 - `prototype/`: the front end with sample data, used for design reviews. Run `python3 prototype/build.py` to build `prototype/index.html`.
 - `.github/workflows/docker.yml`: builds and publishes the Docker image
+
+## Releasing an update
+
+1. Bump `VERSION` in `app/main.py`.
+2. Add the new version **at the top** of `app/static/whatsnew.md` (a `## 1.x.y: Title` heading and a few plain-English bullets for users). The app's **What's new** page (linked in the footer) shows the latest 5 versions; older ones move to its **Older versions** page by themselves.
+3. Commit and push; GitHub Actions builds the image.

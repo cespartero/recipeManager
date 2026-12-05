@@ -375,6 +375,7 @@ async function route() {
   cancelSwap();
   clearInterval(S.poll);
   if (page === "help") { try { await renderHelp(); } catch (e) { fail(e); } window.scrollTo(0, 0); return; }
+  if (page === "whats-new") { try { await renderWhatsNew(); } catch (e) { fail(e); } window.scrollTo(0, 0); return; }
   if (!S.user) return;
   try {
     if (page === "admin") { await renderAdmin(a); window.scrollTo(0, 0); refreshInboxBadge(); return; }
@@ -1534,7 +1535,7 @@ function bindCodeAutoSubmit(form, id = "code") {
 }
 
 function showLogin(message) {
-  if (location.hash.startsWith("#/help")) history.replaceState(null, "", "#/plan");  // the sign-in screen replaces the guide
+  if (/^#\/(help|whats-new)/.test(location.hash)) history.replaceState(null, "", "#/plan");  // the sign-in screen replaces the guide
   signedOutShell(true);
   S.user = null;
   view.innerHTML = `
@@ -1672,6 +1673,8 @@ async function showInvite(token) {
 function renderUserButton() {
   const v = $("#appVersion");
   if (v && S.status?.version) v.textContent = `v${S.status.version}`;
+  if (S.status?.version) $("#footVer").textContent = `Meal Planner v${S.status.version}`;
+  $("#appFoot").hidden = !S.user;
   const b = $("#userBtn");
   if (!S.user) { b.hidden = true; return; }
   b.hidden = false;
@@ -2093,6 +2096,27 @@ function mdToHtml(md) {
   }
   return out.join("\n");
 }
+async function renderWhatsNew() {
+  let md;
+  try { const r = await fetch(`/static/whatsnew.md?v=${S.status?.version || ""}`); if (!r.ok) throw new Error(); md = await r.text(); }
+  catch { view.innerHTML = `<div class="empty">Couldn't load what's new. Try again in a moment.</div>`; return; }
+  // newest first in the file; the latest 5 versions here, everything before that on "Older versions"
+  const SHOW = 5;
+  const parts = md.split(/^(?=## )/m);
+  const intro = parts.shift();
+  const older = location.hash.startsWith("#/whats-new/older");
+  const list = older ? parts.slice(SHOW) : parts.slice(0, SHOW);
+  const back = older ? `<a class="btn ghost small" href="#/whats-new">${ic("left")} Latest changes</a>`
+    : `<a class="btn ghost small" href="${S.user ? "#/plan" : "/"}">${ic("left")} ${S.user ? "Back" : "Back to sign in"}</a>`;
+  view.innerHTML = `<div class="guide whatsnew">
+    <div class="row" style="margin-bottom:10px">${back}</div>
+    <article class="card gbody">
+      ${older ? `<h1>Older versions</h1><p>Earlier changes to Meal Planner, newest first.</p>` : mdToHtml(intro)}
+      ${list.map(mdToHtml).join("") || `<p class="muted">Nothing older yet.</p>`}
+      ${!older && parts.length > SHOW ? `<p class="wn-more"><a class="btn small" href="#/whats-new/older">Older versions (${parts.length - SHOW}) ${ic("right")}</a></p>` : ""}
+    </article></div>`;
+}
+
 async function renderHelp() {
   let md;
   try { const r = await fetch(`/static/guide.md?v=${S.status?.version || ""}`); if (!r.ok) throw new Error(); md = await r.text(); }
@@ -2201,6 +2225,7 @@ async function boot() {
     else toast("No link found in what was shared");
   }
   if (location.hash.startsWith("#/help")) { signedOutShell(true); $("#helpBtn").classList.add("active"); await renderHelp(); return; }
+  if (location.hash.startsWith("#/whats-new")) { signedOutShell(true); await renderWhatsNew(); return; }
   const inviteMatch = location.pathname.match(/^\/invite\/([A-Za-z0-9_-]+)/);
   if (inviteMatch) return showInvite(inviteMatch[1]);
   if (S.status.needs_setup) return showSetup();
