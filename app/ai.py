@@ -1,10 +1,27 @@
 """Claude API calls. Every call forces a tool so we always get structured JSON back."""
 import json
+import logging
 import os
 
 import anthropic
 
 MODEL = (os.environ.get("ANTHROPIC_MODEL") or "").strip() or "claude-sonnet-5-5"
+# Prompt caching: on for calls that send the same opening text again within minutes (suggestions and their
+# follow-ups, web recipe search). One-off calls skip it, as a cache write costs more than a normal input.
+PROMPT_CACHE = os.environ.get("PROMPT_CACHE", "on").strip().lower() not in ("0", "off", "false", "no")
+log = logging.getLogger("mealplanner.ai")
+CACHE = {"type": "ephemeral"}
+
+
+def _create(label: str, cache: bool, **kw):
+    """One API call. With cache=True the request gets automatic prompt caching (a top-level cache_control)."""
+    if cache and PROMPT_CACHE:
+        kw["cache_control"] = CACHE
+    resp = client().messages.create(model=MODEL, **kw)
+    u = resp.usage
+    log.info("%s: %s input=%s cache_write=%s cache_read=%s output=%s", label, MODEL, u.input_tokens,
+             u.cache_creation_input_tokens or 0, u.cache_read_input_tokens or 0, u.output_tokens)
+    return resp
 _client = None
 
 
@@ -29,7 +46,7 @@ def client() -> anthropic.Anthropic:
     return _client
 
 
-def _structured(system: str, content, tool_name: str, description: str, schema: dict, max_tokens: int) -> dict:
+def _structured(system: str, content, tool_name: str, description: str, schema: dict, max_tokens: int, cache: bool = False) -> dict:
     """Ask Claude to answer by calling one tool, and return the tool's input.
 
     Newer models don't accept a forced tool_choice, so the tool is offered with tool_choice "auto" and the
@@ -40,10 +57,8 @@ def _structured(system: str, content, tool_name: str, description: str, schema: 
     messages = [{"role": "user", "content": content}]
     for attempt in range(2):
         try:
-            resp = client().messages.create(
-                model=MODEL, max_tokens=max_tokens, system=system, tools=[tool],
-                tool_choice={"type": "auto"}, messages=messages,
-            )
+            resp = _create(tool_name, cache, max_tokens=max_tokens, system=system, tools=[tool],
+                           tool_choice={"type": "auto"}, messages=messages)
         except anthropic.APIStatusError as e:
             raise AIError(f"Claude API error {e.status_code}: {getattr(e, 'message', str(e))}") from e
         except anthropic.APIError as e:
@@ -75,8 +90,8 @@ def _json_in(text: str):
         return None
 
 
-def call_tool(system: str, prompt: str, tool_name: str, description: str, schema: dict, max_tokens=8000) -> dict:
-    return _structured(system, prompt, tool_name, description, schema, max_tokens)
+def call_tool(system: str, prompt, tool_name: str, description: str, schema: dict, max_tokens=8000, cache: bool = False) -> dict:
+    return _structured(system, prompt, tool_name, description, schema, max_tokens, cache)
 
 
 RECIPE_SCHEMA = {
@@ -179,16 +194,17 @@ def suggest(slots: list[dict], prefs: dict, library: list[dict], history: list[d
                   "Mix it up: mostly library recipes the family rates well and hasn't had recently (with recipe_id), "
                   "plus one or two new dishes to try (recipe_id null).")
     per_slot = "one suggestion per slot" if options == 1 else f"{options} clearly different options per slot"
-    prompt = f"""Suggest meals for these slots:
-{json.dumps(slots)}
-
-Household preferences:
+    # The family's profile, library and history come first and stay the same across "Replace unticked" and
+    # the follow-up calls that fill gaps, so they're cached; the slots and the avoid list change, so they come after.
+    stable = f"""Household preferences:
 {json.dumps(prefs, indent=1)}
 
 {source}
 
 Recent meals, newest first:
-{json.dumps(history)}
+{json.dumps(history)}"""
+    request = f"""Suggest meals for these slots:
+{json.dumps(slots)}
 
 Already planned around these dates:
 {json.dumps(planned)}
@@ -202,9 +218,13 @@ Rules:
 - Respect dislikes and dietary needs strictly. Keep busy nights within the quick-cooking limit.
 - A slot's day_note says what's happening that day (e.g. "appointment at 5", "office day"): fit the meal to it.
 {('- The user also asked: ' + extra) if extra else ''}"""
+    stable_block = {"type": "text", "text": stable}
+    if PROMPT_CACHE:
+        stable_block["cache_control"] = CACHE  # explicit breakpoint at the end of the part that repeats
     return call_tool(
         "You are a family meal planner for an Australian household. Be practical, varied and specific.",
-        prompt, "propose_meals", "Propose meals for the slots.", SUGGEST_SCHEMA, max_tokens=6000,
+        [stable_block, {"type": "text", "text": request}],
+        "propose_meals", "Propose meals for the slots.", SUGGEST_SCHEMA, max_tokens=6000, cache=True,
     )
 
 
@@ -284,8 +304,8 @@ def find_recipes(query: str, description: str, prefs: dict, count: int = 4) -> l
     nudged = False
     for _ in range(5):
         try:
-            resp = client().messages.create(model=MODEL, max_tokens=4000, system=system, tools=tools,
-                                             tool_choice={"type": "auto"}, messages=messages)
+            resp = _create("find_recipes", True, max_tokens=4000, system=system, tools=tools,
+                           tool_choice={"type": "auto"}, messages=messages)
         except anthropic.APIStatusError as e:
             msg = getattr(e, "message", str(e))
             if "web search" in str(msg).lower() and "not enabled" in str(msg).lower():

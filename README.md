@@ -73,6 +73,8 @@ Set `ANTHROPIC_API_KEY` in `.env` and restart (`docker compose up -d`). Without 
 - **AI import** handles pages with no standard recipe data, recipe text you paste in, and video links (below).
 - **Tidy up** merges duplicates on the shopping list and sorts it into supermarket sections.
 
+**Prompt caching** is on for the calls that repeat: meal suggestions (your family's preferences, library and history are sent first and reused by "Replace unticked" and the app's own follow-up calls) and online recipe search. One-off calls such as imports aren't cached, because writing to the cache costs a little more than a normal request. Each AI call writes a line to the container log with its cache use (`cache_write` / `cache_read`), so you can see the savings in Portainer's logs. Set `PROMPT_CACHE=off` to turn caching off.
+
 You get the API key from https://console.anthropic.com. It's billed per use, separately from a Claude Pro/Max plan. A week of suggestions costs a few cents. For cheaper calls, set `ANTHROPIC_MODEL=claude-haiku-5-5`.
 
 ## Importing from a video link

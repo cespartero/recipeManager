@@ -79,7 +79,7 @@ class AIHandler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         names = [t["name"] for t in body["tools"]]
         msg = body["messages"][0]["content"]
-        msg = msg if isinstance(msg, str) else json.dumps(msg)
+        msg = msg if isinstance(msg, str) else "\n".join(b.get("text", "") for b in msg if isinstance(b, dict))
         if "propose_meals" in names:
             slots = json.loads(re.search(r"slots:\n(\[.*?\])\n", msg, re.S).group(1))
             lib = re.findall(r'"id": (\d+), "title": "([^"]+)"', msg)

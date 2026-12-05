@@ -15,8 +15,10 @@ from . import ingredients as ing
 from .auth import family_id, me, require_admin
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {

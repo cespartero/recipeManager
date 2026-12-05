@@ -10,6 +10,8 @@ services:
     environment:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-5-5}
+      # Prompt caching for repeated AI calls (suggestions, recipe search); set to off to disable
+      - PROMPT_CACHE=${PROMPT_CACHE:-on}
       - TZ=${TZ:-Australia/Adelaide}
       # The address people use to reach the app, e.g. https://meals.yourdomain. Used in invite links.
       - PUBLIC_URL=${PUBLIC_URL:-}
