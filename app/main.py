@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.11.2"
+VERSION = "1.11.3"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -249,6 +249,38 @@ LEFT JOIN families af ON af.id = r.family_id
 VISIBLE = "(r.shared = 1 OR r.family_id = :fid)"
 
 
+def _date(d: str) -> str:
+    """A plan date must be a real YYYY-MM-DD date, or the meal is saved where no week ever shows it."""
+    try:
+        return date.fromisoformat(str(d).strip()).isoformat()
+    except ValueError:
+        raise HTTPException(400, f"'{d}' isn't a date. Use the form 2026-12-08.")
+
+
+TRACKING_PARAMS = re.compile(r"^(utm_.*|fbclid|gclid|igshid|igsh|mc_cid|mc_eid|ref|ref_src|si|s|share|_ga)$", re.I)
+
+
+def norm_url(url: str) -> str:
+    """The same recipe page however the link was shared: no scheme, www, tracking text, fragment or trailing slash."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit
+    u = urlsplit((url or "").strip())
+    host = u.netloc.lower().removeprefix("www.").removeprefix("m.")
+    query = urlencode(sorted((k, v) for k, v in parse_qsl(u.query) if not TRACKING_PARAMS.match(k)))
+    return f"{host}{u.path.rstrip('/')}" + (f"?{query}" if query else "")
+
+
+def find_by_url(url: str, fid: int) -> dict | None:
+    """A recipe this family can see that came from the same page."""
+    from urllib.parse import urlsplit
+    path = urlsplit(url.strip()).path.rstrip("/")
+    key = norm_url(url)
+    like = f"%{path}%" if len(path) > 1 else f"%{urlsplit(url.strip()).netloc.removeprefix('www.')}%"
+    for r in db.all_rows(f"SELECT id, source_url FROM recipes r WHERE source_url LIKE :like AND {VISIBLE}", {"like": like, "fid": fid}):
+        if norm_url(r["source_url"]) == key:
+            return r
+    return None
+
+
 def visible(rid: int) -> dict | None:
     return db.one(f"SELECT r.* FROM recipes r WHERE r.id = :id AND {VISIBLE}", {"id": rid, "fid": me()["family_id"]})
 
@@ -317,6 +349,18 @@ def _others_use(rid: int) -> bool:
 def _save_recipe(body: dict, rid: int | None = None, shared_default: bool = False) -> dict:
     if rid is not None:
         _can_edit(rid)  # check before anything else
+    body = dict(body)
+    body["title"] = (body.get("title") or "").strip()
+    if not body["title"]:
+        raise HTTPException(400, "A recipe needs a name.")
+    if body.get("servings") is not None:
+        try:
+            servings = int(body["servings"])
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Servings must be a number.")
+        if not 1 <= servings <= 100:
+            raise HTTPException(400, "Servings must be between 1 and 100.")
+        body["servings"] = servings
     data = {k: db.enc(body.get(k)) for k in SHARED_FIELDS}
     if body.get("shared") is not None:
         data["shared"] = 1 if body["shared"] else 0
@@ -383,6 +427,9 @@ def copy_recipe(rid: int):
 @api.delete("/recipes/{rid}")
 def delete_recipe(rid: int):
     _can_edit(rid)
+    if not me()["is_admin"] and _others_use(rid):
+        raise HTTPException(409, "Another family has this recipe on their plan or in their favourites, so it can't be deleted. "
+                                 "Make changes in a copy instead, or ask the app admin.")
     db.execute("DELETE FROM recipes WHERE id = ?", (rid,))
     return {"ok": True}
 
@@ -405,7 +452,7 @@ def import_recipe(body: ImportIn):
     family_id()
     if body.url:
         url = body.url.strip()
-        existing = db.one(f"SELECT id FROM recipes r WHERE source_url = :u AND {VISIBLE}", {"u": url, "fid": me()["family_id"]})
+        existing = find_by_url(url, me()["family_id"])
         if existing:
             r = get_recipe(existing["id"])
             _attach_to_plan(r, body.plan_entry_id)
@@ -420,8 +467,11 @@ def import_recipe(body: ImportIn):
     if not body.save:
         return data
     via = data.pop("imported_with", None)
+    if not isinstance(data.get("servings"), int) or not 1 <= data["servings"] <= 100:
+        data["servings"] = None  # a site's odd yield ("0", "48 cookies") shouldn't stop the import
     aisles.ensure_lines(data.get("ingredients") or [])  # imported recipes arrive with every ingredient in its aisle
-    r = _save_recipe(data, shared_default=True)  # imported recipes join the shared library unless switched off
+    # recipes from a web page or video join the shared library; pasted text is usually the family's own, so it starts family only
+    r = _save_recipe(data, shared_default=bool(body.url))
     _attach_to_plan(r, body.plan_entry_id)
     r["imported_with"] = via
     return r
@@ -433,7 +483,7 @@ class FindIn(BaseModel):
     count: int = 4
 
 
-def _preview(hit: dict) -> dict | None:
+def _preview(hit: dict, fid: int) -> dict | None:
     """Read the recipe data on a found page, so the family can judge it before adding it."""
     url = hit["url"]
     try:
@@ -447,7 +497,7 @@ def _preview(hit: dict) -> dict | None:
         out.update(title=data["title"], image_url=data.get("image_url"), description=data.get("description"),
                    total_mins=data.get("total_mins"), servings=data.get("servings"),
                    ingredient_count=len(items), ingredients=items[:6])
-    existing = db.one(f"SELECT id FROM recipes r WHERE source_url = :u AND {VISIBLE}", {"u": url, "fid": me()["family_id"]})
+    existing = find_by_url(url, fid)  # fid passed in: this runs in a worker thread, where the signed-in user isn't visible
     out["library_id"] = existing["id"] if existing else None
     return out
 
@@ -455,13 +505,13 @@ def _preview(hit: dict) -> dict | None:
 @api.post("/ai/find-recipes")
 def find_recipes(body: FindIn):
     """Real recipes from the web for a meal idea, previewed for review. Nothing is saved until they choose one."""
-    family_id()
+    fid = family_id()
     from concurrent.futures import ThreadPoolExecutor
     hits = ai.find_recipes(body.query.strip(), body.description or "", prefs(), max(2, min(body.count, 6)))
     # one per URL
     uniq = list({h["url"].split("#")[0]: h for h in hits}.values())
     with ThreadPoolExecutor(max_workers=6) as pool:
-        previews = [p for p in pool.map(_preview, uniq) if p]
+        previews = [p for p in pool.map(lambda h: _preview(h, fid), uniq) if p]
     previews.sort(key=lambda p: not p["readable"])  # pages with full recipe data first
     return {"query": body.query, "results": previews[:max(2, min(body.count, 6))]}
 
@@ -521,7 +571,8 @@ def _entry(eid: int) -> dict:
 
 @api.post("/plan")
 def add_plan(body: PlanIn):
-    title = body.title
+    body.date = _date(body.date)
+    title = (body.title or "").strip() or None
     if body.recipe_id:
         r = visible(body.recipe_id)
         if not r:
@@ -541,6 +592,10 @@ def patch_plan(eid: int, body: dict):
     _entry(eid)
     allowed = {"title", "servings", "notes", "status", "rating", "recipe_id", "date", "meal"}
     upd = {k: v for k, v in body.items() if k in allowed}
+    if "date" in upd:
+        upd["date"] = _date(upd["date"])
+    if "title" in upd and not (upd["title"] or "").strip():
+        raise HTTPException(400, "A meal needs a name.")
     if "recipe_id" in upd and upd["recipe_id"]:
         r = visible(upd["recipe_id"])
         if not r:
@@ -573,6 +628,7 @@ class MoveIn(BaseModel):
 
 @api.post("/plan/move")
 def move_plan(body: MoveIn):
+    body.date = _date(body.date)
     e = _entry(body.id)
     fid = family_id()
     with db.connect() as c:
@@ -613,6 +669,7 @@ class SwapDaysIn(BaseModel):
 
 @api.post("/plan/swap-days")
 def swap_days(body: SwapDaysIn):
+    body.a, body.b = _date(body.a), _date(body.b)
     fid = family_id()
     with db.connect() as c:
         c.execute("UPDATE plan_entries SET date = '__tmp__' WHERE family_id = ? AND date = ?", (fid, body.a))
@@ -632,8 +689,8 @@ class CopyWeekIn(BaseModel):
 @api.post("/plan/copy-week")
 def copy_week(body: CopyWeekIn):
     fid = family_id()
-    f = date.fromisoformat(body.from_start)
-    t = date.fromisoformat(body.to_start)
+    f = date.fromisoformat(_date(body.from_start))
+    t = date.fromisoformat(_date(body.to_start))
     rows = db.all_rows("SELECT * FROM plan_entries WHERE family_id = ? AND date BETWEEN ? AND ?",
                        (fid, f.isoformat(), (f + timedelta(days=6)).isoformat()))
     for r in rows:
@@ -657,7 +714,7 @@ class DayNoteIn(BaseModel):
 
 @api.put("/day-notes/{d}")
 def put_day_note(d: str, body: DayNoteIn):
-    date.fromisoformat(d)
+    d = _date(d)
     note = body.note.strip()[:200]
     if note:
         db.execute("INSERT INTO day_notes(family_id, date, note) VALUES(?,?,?) "
@@ -834,7 +891,7 @@ def _add_lines(lines: list[str], factor: float, source: str | None, skip_staples
 def _shop_rows():
     rows = db.all_rows("SELECT * FROM shopping_items WHERE family_id = ?", (family_id(),))
     for r in rows:
-        r["text"] = ing.display(r["qty"], r["unit"], r["name"])
+        r["text"] = ing.display(ing.buyable(r["qty"], r["unit"]), r["unit"], r["name"])
     order = {c: i for i, c in enumerate(ing.CATEGORY_ORDER)}
     rows.sort(key=lambda r: (r["checked"], order.get(r["category"], 50), r["category"], r["name"].lower()))
     return rows
@@ -851,6 +908,8 @@ class ItemIn(BaseModel):
 
 @api.post("/shopping/item")
 def add_item(body: ItemIn):
+    if len(body.text) > 200:
+        raise HTTPException(400, "That's too long for a shopping item.")
     res = _add_lines([body.text], 1, None, skip_staples=False)
     aisles.ensure_later([body.text])
     return {**res, **shopping()}
@@ -914,12 +973,16 @@ def from_plan(body: FromPlanIn):
 def patch_item(iid: int, body: dict):
     fid = family_id()
     if "text" in body:
+        if not str(body["text"]).strip() or len(str(body["text"])) > 200:
+            raise HTTPException(400, "A shopping item needs some text, up to 200 characters.")
         p = ing.parse(body["text"])
         db.execute("UPDATE shopping_items SET name=?, key=?, qty=?, unit=? WHERE id=? AND family_id=?",
                    (p["name"], p["key"], p["qty"], p["unit"], iid, fid))
     if "checked" in body:
         db.execute("UPDATE shopping_items SET checked = ? WHERE id = ? AND family_id = ?", (1 if body["checked"] else 0, iid, fid))
     if "category" in body:
+        if body["category"] not in ing.CATEGORY_ORDER:
+            raise HTTPException(400, "That isn't one of the aisles.")
         db.execute("UPDATE shopping_items SET category = ? WHERE id = ? AND family_id = ?", (body["category"], iid, fid))
         row = db.one("SELECT key FROM shopping_items WHERE id = ? AND family_id = ?", (iid, fid))
         if row:  # remembered for everyone from now on

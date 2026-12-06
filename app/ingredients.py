@@ -1,5 +1,6 @@
 """Turn free-text ingredient lines into (qty, unit, name) so they can be
 scaled, merged and grouped into supermarket sections."""
+import math
 import re
 from fractions import Fraction
 
@@ -320,3 +321,22 @@ def tidy_description(text: str | None) -> str | None:
     t = re.sub(r"^\s*(?:recipe\s+)?video\s+(?:above|below)[.!]?\s*", "", text, flags=re.I)
     t = re.sub(r"^\s*jump to recipe\s*", "", t, flags=re.I)
     return t.strip() or None
+
+
+# --- shopping amounts ----------------------------------------------------------------------------------------
+# Scaling a recipe for the household gives exact amounts ("1 7/8 carrots", "281 1/4g"); the list shows what you'd buy.
+# Stored amounts stay exact, so merging several recipes stays accurate; only the shown amount is rounded up.
+_SPOON_UNITS = {"tsp", "tbsp", "cup", "oz", "lb", "pinch", "dash"}
+
+
+def buyable(qty: float | None, unit: str | None) -> float | None:
+    if qty is None or qty <= 0:
+        return qty
+    eps = 1e-6
+    if unit in ("g", "ml"):
+        step = 5 if qty < 250 else 10 if qty < 1000 else 100
+        return math.ceil(qty / step - eps) * step
+    if unit in _SPOON_UNITS:
+        return max(0.25, math.ceil(qty * 4 - 0.1) / 4)  # nearest quarter, up
+    # things you buy whole: a carrot, a garlic clove, a can, a bunch, an egg
+    return max(1, math.ceil(qty - 0.1))
