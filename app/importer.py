@@ -7,6 +7,7 @@ from bs4 import BeautifulSoup
 from recipe_scrapers import scrape_html
 
 from . import ai
+from . import ingredients as ing
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
@@ -63,14 +64,14 @@ def from_structured(html: str, url: str) -> dict | None:
         tags += [k.strip().lower() for k in keywords[:6] if k and len(k) < 25]
     return {
         "title": _try(s.title, "Untitled recipe"),
-        "description": _try(s.description),
+        "description": ing.tidy_description(_try(s.description)),
         "image_url": _try(s.image),
         "servings": _int(_try(s.yields)),
         "prep_mins": _int(_try(s.prep_time)),
         "cook_mins": _int(_try(s.cook_time)),
         "total_mins": _int(_try(s.total_time)),
-        "ingredients": [i.strip() for i in ingredients if i.strip()],
-        "instructions": [re.sub(r"\s+", " ", x).strip() for x in steps if x.strip()],
+        "ingredients": [t for t in (ing.tidy_line(i) for i in ingredients) if t],
+        "instructions": [t for t in (ing.drop_note_refs(re.sub(r"\s+", " ", x)) for x in steps) if t],
         "tags": list(dict.fromkeys(tags))[:8],
     }
 

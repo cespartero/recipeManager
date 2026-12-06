@@ -136,7 +136,7 @@ def make_key(name: str) -> str:
 def parse(line: str) -> dict:
     """'1 ½ cups plain flour, sifted' -> {qty: 1.5, unit: 'cup', name: 'plain flour'}"""
     original = line
-    line = _normalise(line)
+    line = _pick_metric(_normalise(line))  # "1 lb / 500g mince" -> "500g mince"
     qty = None
     unit = None
     m = QTY_RE.match(line)
@@ -158,8 +158,13 @@ def parse(line: str) -> dict:
                     unit = canon
                     rest = rest[um.end():].strip()
     rest = re.sub(r"^of\s+", "", rest, flags=re.I)
-    name = re.sub(r"\s*\((?:[^)]*)\)", "", rest)  # drop "(about 2 cups)"
-    name = name.split(",")[0]
+    name = rest
+    while True:  # drop "(about 2 cups)", innermost brackets first so nested ones go too
+        stripped = re.sub(r"\s*\([^()]*\)", "", name)
+        if stripped == name:
+            break
+        name = stripped
+    name = name.split(",")[0].split(" - ")[0]
     name = re.sub(r"\s+(?:to taste|to serve|for serving|for garnish|optional)\s*$", "", name, flags=re.I)
     name = name.strip(" .;:-") or rest.strip() or original.strip()
     if unit in TO_BASE and qty is not None:
@@ -222,3 +227,95 @@ def display(qty: float | None, unit: str | None, name: str) -> str:
             parts.append(unit + ("es" if unit.endswith(("ch", "sh")) else "s") if plural else unit)
     parts.append(name)
     return " ".join(parts)
+
+
+# --- tidying imported lines ---------------------------------------------------------------------------------
+# Many recipe sites (WP Recipe Maker, e.g. RecipeTin Eats) publish each ingredient as amount / unit / name / notes
+# and the page data glues the notes on in brackets: "5 garlic cloves (, peeled and smashed (Note 2a))".
+# Their numbered notes aren't imported, so references to them are dropped too.
+
+METRIC = {"g", "kg", "ml", "l"}
+_UNIT_WORD = r"[A-Za-z]+\.?"
+_DUAL_RE = re.compile(rf"^({NUM})\s*({_UNIT_WORD})\s*/\s*({NUM})\s*({_UNIT_WORD})(?=\s|$)")
+_NOTE_RE = re.compile(r"\s*(?:[-–,;]\s*)?(?:\bsee\s+)?\bNotes?\s+\d+[a-z]?\b(?:\s+(?:for|re)\b[^,;()]*)?", re.I)
+
+
+def _unit_of(word: str) -> str | None:
+    word = word.rstrip(".")
+    return UNITS.get(word) or UNITS.get(word.lower())
+
+
+def _pick_metric(line: str) -> str:
+    """'2 kg / 4 lb beef' -> '2 kg beef'; '1 lb / 500g mince' -> '500g mince'."""
+    m = _DUAL_RE.match(line)
+    if not m:
+        return line
+    u1, u2 = _unit_of(m.group(2)), _unit_of(m.group(4))
+    if not u1 or not u2:
+        return line
+    keep = (m.group(3), m.group(4)) if (u2 in METRIC and u1 not in METRIC) else (m.group(1), m.group(2))
+    sep = "" if _unit_of(keep[1]) in METRIC else " "
+    return f"{keep[0]}{sep}{keep[1]}" + line[m.end():]
+
+
+def _unwrap(text: str) -> str:
+    """Top-level bracket groups that hold a glued-on note become plain text: '(, minced)' -> ', minced',
+    '((large), diced)' -> '(large), diced'; empty brackets go."""
+    out, i = [], 0
+    while i < len(text):
+        if text[i] != "(":
+            out.append(text[i]); i += 1; continue
+        depth, j = 0, i
+        while j < len(text):
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            if depth == 0:
+                break
+            j += 1
+        if depth:  # unbalanced: leave the rest alone
+            out.append(text[i:]); break
+        inner = text[i + 1:j].strip()
+        if not inner:
+            pass
+        elif inner.startswith(","):
+            out.append(", " + inner[1:].strip())
+        elif inner.startswith("(") and _unwrap(inner) != inner[1:]:
+            out.append(" " + inner)
+        else:
+            out.append("(" + inner + ")")
+        i = j + 1
+    return "".join(out)
+
+
+def drop_note_refs(text: str) -> str:
+    """'(1 can, Note 3)' -> '(1 can)'; 'or other steak - see Note 1' -> 'or other steak'."""
+    t = _NOTE_RE.sub("", text or "")
+    t = re.sub(r"\(\s*\)", "", t)
+    t = re.sub(r"\(\s*[,;]\s*", "(", t)
+    return re.sub(r"\s{2,}", " ", t).strip()
+
+
+def tidy_line(line: str) -> str:
+    """Clean an ingredient line as imported from a web page. Safe to run more than once."""
+    if not line:
+        return line
+    t = re.sub(r"\s+", " ", line).strip()
+    t = drop_note_refs(t)
+    for _ in range(3):  # nested glued notes unwrap one level at a time
+        u = _unwrap(t)
+        if u == t:
+            break
+        t = u
+    t = _pick_metric(t)
+    t = re.sub(r"\s+,", ",", t)
+    t = re.sub(r",\s*,+", ",", t)
+    t = re.sub(r",(?=\S)", ", ", t)
+    t = re.sub(r"\s{2,}", " ", t)
+    return t.strip(" ,;")
+
+
+def tidy_description(text: str | None) -> str | None:
+    if not text:
+        return text
+    t = re.sub(r"^\s*(?:recipe\s+)?video\s+(?:above|below)[.!]?\s*", "", text, flags=re.I)
+    t = re.sub(r"^\s*jump to recipe\s*", "", t, flags=re.I)
+    return t.strip() or None
