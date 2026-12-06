@@ -2,6 +2,12 @@
 
 The latest changes to Meal Planner, newest first.
 
+## 1.11.1: Tidier imported recipes
+- Ingredients imported from sites like RecipeTin Eats no longer show leftovers like "(, minced)" or "((large), diced)".
+- References to the site's numbered notes ("Note 2", "see Note 3") are left out, since those notes aren't imported.
+- Amounts given both ways, like "2 kg / 4 lb", keep just the metric one, so they add up properly on the shopping list.
+- Recipes already in the library were tidied once on this update.
+
 ## 1.11.0: What's new
 - This page, linked from the bottom of every screen, so you can see what's changed after each update.
 - It shows the latest 5 versions, with older ones on a separate **Older versions** page.

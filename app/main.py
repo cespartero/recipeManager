@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -45,9 +45,28 @@ api = APIRouter(prefix="/api", dependencies=[Depends(auth.require_user)])
 def startup():
     db.init()
     auth.setup_code()  # prints the first-run code to the log on a fresh install
+    _tidy_imported_once()
     # sort any ingredients not seen before into supermarket aisles, in the background
     import threading
     threading.Thread(target=aisles.sort_library, daemon=True).start()
+
+
+def _tidy_imported_once():
+    """1.11.1: recipes imported before the tidy-up still carry the site's leftovers ("(, minced)", "Note 2",
+    "2 kg / 4 lb"). Clean them once; the tidy only touches those leftovers, so hand edits are kept."""
+    if db.get_setting("tidied_imports"):
+        return
+    changed = 0
+    for r in db.all_rows("SELECT id, ingredients, instructions, description FROM recipes WHERE source_url IS NOT NULL"):
+        lines = [t for t in (ing.tidy_line(l) for l in r["ingredients"]) if t]
+        steps = [t for t in (ing.drop_note_refs(x) for x in r["instructions"]) if t]
+        desc = ing.tidy_description(r["description"])
+        if (lines, steps, desc) != (r["ingredients"], r["instructions"], r["description"]):
+            db.execute("UPDATE recipes SET ingredients = ?, instructions = ?, description = ?, updated_at = ? WHERE id = ?",
+                       (db.enc(lines), db.enc(steps), desc, db.now(), r["id"]))
+            changed += 1
+    db.set_setting("tidied_imports", True)
+    logging.getLogger("mealplanner").info("Tidied %d imported recipes", changed)
 
 
 @app.exception_handler(ai.AIError)
