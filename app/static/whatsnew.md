@@ -2,6 +2,14 @@
 
 The latest changes to Meal Planner, newest first.
 
+## 1.11.3: Fixes from testing
+- **Find new recipes online** works again. It had been failing with "Please sign in".
+- The shopping list shows amounts you can buy: 2 carrots, not 1 7/8, and 50ml milk, not 46 1/4ml.
+- Importing a recipe you already have is recognised even when the link differs slightly (tracking text, a missing slash).
+- Pasted recipe text starts family only, like recipes you write yourself.
+- A recipe another family is using can't be deleted, the same rule as making it family only.
+- Meals can't be saved under an invalid date, where they would have disappeared from the plan.
+
 ## 1.11.2: Better recipe imports
 - Ingredients keep the site's group headings, like **Sauce** or **Topping**, so it's clear why salt appears twice.
 - A method that arrives as one long block is split back into steps.
