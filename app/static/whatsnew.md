@@ -2,6 +2,12 @@
 
 The latest changes to Meal Planner, newest first.
 
+## 1.11.2: Better recipe imports
+- Ingredients keep the site's group headings, like **Sauce** or **Topping**, so it's clear why salt appears twice.
+- A method that arrives as one long block is split back into steps.
+- Recipe names lose site add-ons like "Recipe | Woolworths".
+- Sites that block the app now say so plainly and suggest pasting the recipe text instead.
+
 ## 1.11.1: Tidier imported recipes
 - Ingredients imported from sites like RecipeTin Eats no longer show leftovers like "(, minced)" or "((large), diced)".
 - References to the site's numbered notes ("Note 2", "see Note 3") are left out, since those notes aren't imported.
