@@ -2,6 +2,12 @@
 
 The latest changes to Meal Planner, newest first.
 
+## 1.11.4: Shopping list and pasted recipes
+- **Tidy up** is quicker and merges the same thing listed twice, like two lots of parsley or "chicken thighs" and "chicken thigh fillets". It turns herbs in cups into bunches and tells you how many lines it changed.
+- Pantry staples also match their variants, so kosher salt, extra virgin olive oil and "flour" (plain) are left off the list too.
+- Passata, dressings, vinegar and mayonnaise go to the Pantry aisle.
+- A pasted recipe keeps your own amounts and wording. "1 cup" stays "1 cup", and nothing is added that you didn't list.
+
 ## 1.11.3: Fixes from testing
 - **Find new recipes online** works again. It had been failing with "Please sign in".
 - The shopping list shows amounts you can buy: 2 carrots, not 1 7/8, and 50ml milk, not 46 1/4ml.

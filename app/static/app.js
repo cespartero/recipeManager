@@ -1415,7 +1415,7 @@ async function renderShopping() {
     $$("#groupSeg button").forEach((x) => x.classList.toggle("on", x === b)); draw(S.shop);
   }));
   $("#newItem").addEventListener("keydown", (e) => e.key === "Enter" && add());
-  $("#tidy")?.addEventListener("click", (e) => busy(e.currentTarget, async () => { try { draw(await POST("/shopping/ai-tidy")); toast("List tidied"); } catch (x) { fail(x); } }, "Tidying…"));
+  $("#tidy")?.addEventListener("click", (e) => busy(e.currentTarget, async () => { try { const r = await POST("/shopping/ai-tidy"); draw(r); toast(r.tidied ? `Tidied ${r.tidied} item${r.tidied === 1 ? "" : "s"}` : "Already tidy: nothing to change"); } catch (x) { fail(x); } }, "Tidying…"));
   $("#share").addEventListener("click", () => shareList());
   $("#more").addEventListener("click", () => openSheet(`<h2>Shopping list</h2><div class="actions">
       <button class="btn" id="cAll">${ic("trash")} Clear the whole list</button></div>`, (root) => {

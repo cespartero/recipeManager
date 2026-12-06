@@ -183,7 +183,7 @@ def categorise(key: str) -> str:
         return "Herbs & Spices"
     if re.search(r"\b(ground|powder|dried)\b", k) and not re.search(r"\b(beef|pork|chicken|lamb|turkey|almond)\b", k):
         return "Herbs & Spices"
-    if re.search(r"\b(stock|broth|paste|sauce|tinned|canned|cans?|tins?)\b", k):
+    if re.search(r"\b(stock|broth|paste|sauce|tinned|canned|cans?|tins?|passata|puree|dressing|mayonnaise|mayo|vinegar|jarred|jar)\b", k):
         return "Pantry"
     for cat, words in CATEGORIES:
         for w in words:
@@ -340,3 +340,26 @@ def buyable(qty: float | None, unit: str | None) -> float | None:
         return max(0.25, math.ceil(qty * 4 - 0.1) / 4)  # nearest quarter, up
     # things you buy whole: a carrot, a garlic clove, a can, a bunch, an egg
     return max(1, math.ceil(qty - 0.1))
+
+
+# --- pantry staples -------------------------------------------------------------------------------------------
+# "cooking/kosher salt" is the family's salt and "extra virgin olive oil" its olive oil; "self-raising flour" isn't plain flour.
+STAPLE_DESCRIPTORS = {"cooking", "kosher", "sea", "table", "fine", "flaked", "flake", "rock", "iodised", "iodized",
+                      "plain", "all", "purpose", "extra", "virgin", "light", "cold", "pressed", "black", "white",
+                      "cracked", "freshly", "ground", "tap", "warm", "hot", "boiling", "cold"}
+
+
+def is_staple(key: str, staples: list[str]) -> bool:
+    words = set(key.split())
+    if not words:
+        return False
+    for s in staples:
+        sw = set(s.split())
+        if not sw:
+            continue
+        if words == sw:
+            return True
+        small, big = (words, sw) if len(words) < len(sw) else (sw, words)
+        if small and small <= big and (big - small) <= STAPLE_DESCRIPTORS:
+            return True
+    return False

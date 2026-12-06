@@ -118,11 +118,21 @@ RECIPE_SYSTEM = (
 )
 
 
+PASTED_RULES = (
+    " This is the family's own recipe, typed or pasted by them. Keep every amount and unit exactly as written "
+    "(\"1 cup\" stays \"1 cup\"; do not convert to grams or millilitres), keep their wording, and list only the "
+    "ingredients they listed: don't add ones that a step mentions but the list leaves out. Only split it into title, "
+    "ingredients and steps, and tidy obvious typos."
+)
+
+
 def extract_recipe(page_text: str, url: str | None = None) -> dict:
     src = f"Source URL: {url}\n\n" if url else ""
+    rules = RECIPE_SYSTEM + " Extract the recipe exactly as written; do not invent ingredients or steps."
+    if not url:  # pasted by the family: keep it theirs
+        rules = "You help an Australian family with home cooking." + PASTED_RULES
     return call_tool(
-        RECIPE_SYSTEM + " Extract the recipe exactly as written; do not invent ingredients or steps. "
-        "If there is no recipe in the text, return title 'NO_RECIPE' with empty lists.",
+        rules + " If there is no recipe in the text, return title 'NO_RECIPE' with empty lists.",
         f"{src}Extract the recipe from this content:\n\n<content>\n{page_text[:30000]}\n</content>",
         "save_recipe", "Save the extracted recipe.", RECIPE_SCHEMA,
     )
@@ -228,33 +238,49 @@ Rules:
     )
 
 
+AISLES = ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Drinks", "Household", "Other"]
+
 TIDY_SCHEMA = {
     "type": "object",
     "properties": {
-        "items": {
+        "changes": {
             "type": "array",
+            "description": "Only lines that change. Leave out every item that is already fine.",
             "items": {
                 "type": "object",
                 "properties": {
-                    "ids": {"type": "array", "items": {"type": "integer"}, "description": "IDs of the original items merged into this line"},
-                    "text": {"type": "string", "description": "Shopping line, quantity first, e.g. '1.2kg chicken thighs'"},
-                    "category": {"type": "string", "enum": ["Fruit & Veg", "Meat & Seafood", "Dairy & Eggs", "Bakery", "Pantry", "Herbs & Spices", "Frozen", "Drinks", "Household", "Other"]},
+                    "ids": {"type": "array", "items": {"type": "integer"},
+                            "description": "The item ids this line replaces: two or more to merge, or one to reword"},
+                    "text": {"type": "string", "description": "What to buy, amount first, e.g. '1 bunch parsley', '1.1kg chicken thighs'"},
+                    "category": {"type": "string", "enum": AISLES},
                 },
                 "required": ["ids", "text", "category"],
             },
-        }
+        },
+        "moves": {
+            "type": "array",
+            "description": "Items that are fine but in the wrong section",
+            "items": {"type": "object", "properties": {"id": {"type": "integer"}, "category": {"type": "string", "enum": AISLES}},
+                      "required": ["id", "category"]},
+        },
     },
-    "required": ["items"],
+    "required": ["changes"],
 }
 
 
 def tidy_list(items: list[dict]) -> dict:
+    """Only the changes, so a long list comes back quickly: merges, rewordings and aisle moves."""
     return call_tool(
-        "You tidy supermarket shopping lists for an Australian household.",
-        "Merge duplicate items (combine quantities sensibly, convert units where needed, e.g. 3 x 1 tbsp butter + 50g butter -> 95g butter), "
-        "round to what you'd actually buy where obvious, and put each in the right supermarket section. "
-        "Every original id must appear in exactly one output item.\n\n" + json.dumps(items),
-        "tidy_list", "Return the tidied list.", TIDY_SCHEMA, max_tokens=6000,
+        "You tidy supermarket shopping lists for an Australian household shopping at Woolworths or Coles.",
+        "Look for:\n"
+        "1. The same thing to buy listed more than once, even if worded differently: 'chicken thighs' and 'chicken thigh fillets'; "
+        "'extra chopped fresh parsley' and '1/2 cup finely chopped fresh parsley' (one bunch of parsley covers both); "
+        "'1 tbsp butter' and '50g butter'. Merge them into one line with the total you'd buy.\n"
+        "2. Amounts nobody buys: herbs in cups or tablespoons become bunches, part-packets become whole ones.\n"
+        "3. Items in the wrong section.\n"
+        "Only return what changes; an item that's fine is left out. Each id may appear in at most one change.\n\n"
+        + json.dumps(items),
+        "tidy_list", "Return the changes to make.", TIDY_SCHEMA, max_tokens=2500,
     )
 
 
