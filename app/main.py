@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.11.3"
+VERSION = "1.11.4"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -865,7 +865,7 @@ def _add_lines(lines: list[str], factor: float, source: str | None, skip_staples
             if aisles.is_heading(line):  # blank, or "For the sauce:"
                 continue
             p = ing.parse(line)
-            if staples and (p["key"] in staples or p["key"] in ("salt pepper", "water")):
+            if staples and (ing.is_staple(p["key"], staples) or p["key"] in ("salt pepper", "water")):
                 skipped.append(p["name"])
                 continue
             qty = ing.scale(p["qty"], factor)
@@ -1013,23 +1013,32 @@ def tidy():
         return shopping()
     out = ai.tidy_list([{"id": r["id"], "text": r["text"], "for": r["sources"]} for r in rows])
     by_id = {r["id"]: r for r in rows}
-    seen, learned = set(), []
+    seen, learned, changed = set(), [], 0
     with db.connect() as c:
-        for item in out.get("items", []):
+        for item in out.get("changes", []):
             ids = [i for i in item.get("ids", []) if i in by_id and i not in seen]
-            if not ids:
+            text = (item.get("text") or "").strip()
+            if not ids or not text:
                 continue
             seen.update(ids)
-            p = ing.parse(item["text"])
+            p = ing.parse(text)
+            cat = item.get("category") if item.get("category") in ing.CATEGORY_ORDER else by_id[ids[0]]["category"]
             srcs = list(dict.fromkeys(s for i in ids for s in by_id[i]["sources"]))
             c.execute("UPDATE shopping_items SET name=?, key=?, qty=?, unit=?, category=?, sources=? WHERE id=? AND family_id=?",
-                      (p["name"], p["key"], p["qty"], p["unit"], item.get("category", "Other"), json.dumps(srcs), ids[0], fid))
-            learned.append((p["key"], item.get("category", "Other")))
+                      (p["name"], p["key"], p["qty"], p["unit"], cat, json.dumps(srcs), ids[0], fid))
+            learned.append((p["key"], cat))
             for extra in ids[1:]:
                 c.execute("DELETE FROM shopping_items WHERE id = ? AND family_id = ?", (extra, fid))
+            changed += 1
+        for mv in out.get("moves", []):
+            i, cat = mv.get("id"), mv.get("category")
+            if i in by_id and i not in seen and cat in ing.CATEGORY_ORDER and cat != by_id[i]["category"]:
+                c.execute("UPDATE shopping_items SET category = ? WHERE id = ? AND family_id = ?", (cat, i, fid))
+                learned.append((by_id[i]["key"], cat))
+                changed += 1
     for key, cat in learned:
         aisles.remember(key, cat, "ai", is_key=True)
-    return shopping()
+    return {**shopping(), "tidied": changed}
 
 
 # ================================================================ admin: families and users
