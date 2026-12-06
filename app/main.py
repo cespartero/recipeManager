@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.11.1"
+VERSION = "1.11.2"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -443,9 +443,10 @@ def _preview(hit: dict) -> dict | None:
     host = url.split("/")[2].removeprefix("www.") if url.count("/") >= 2 else url
     out = {"url": url, "site": hit.get("site") or host, "why": hit.get("why"), "title": hit.get("title") or url, "readable": bool(data)}
     if data:
+        items = [l for l in data["ingredients"] if not aisles.is_heading(l)]  # headings like "Sauce:" aren't ingredients
         out.update(title=data["title"], image_url=data.get("image_url"), description=data.get("description"),
                    total_mins=data.get("total_mins"), servings=data.get("servings"),
-                   ingredient_count=len(data["ingredients"]), ingredients=data["ingredients"][:6])
+                   ingredient_count=len(items), ingredients=items[:6])
     existing = db.one(f"SELECT id FROM recipes r WHERE source_url = :u AND {VISIBLE}", {"u": url, "fid": me()["family_id"]})
     out["library_id"] = existing["id"] if existing else None
     return out

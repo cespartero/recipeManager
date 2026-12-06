@@ -40,10 +40,50 @@ def _int(v):
 def fetch(url: str, timeout: float = 25) -> str:
     try:
         r = httpx.get(url, headers=HEADERS, follow_redirects=True, timeout=timeout)
-        r.raise_for_status()
+    except httpx.TimeoutException as e:
+        raise ImportError_("That site took too long to answer. Try again, or paste the recipe text instead.") from e
     except httpx.HTTPError as e:
-        raise ImportError_(f"Couldn't open that page ({e}).") from e
+        raise ImportError_("Couldn't reach that site. Check the link, or paste the recipe text instead.") from e
+    if r.status_code in (401, 403, 429):
+        raise ImportError_("That site doesn't let the app read its pages. Copy the recipe from the page and paste it as text instead.")
+    if r.status_code == 404:
+        raise ImportError_("That page wasn't found. Check the link is right.")
+    if r.status_code >= 400:
+        raise ImportError_(f"That site gave an error ({r.status_code}). Try again later, or paste the recipe text instead.")
     return r.text
+
+
+def clean_title(title: str | None) -> str | None:
+    """'French Onion Chicken Pasta Bake Recipe | Woolworths' -> 'French Onion Chicken Pasta Bake'."""
+    if not title:
+        return title
+    t = re.sub(r"\s+\|\s+[^|]{1,40}$", "", title.strip())  # " | Site name"
+    t = re.sub(r"\s+recipe$", "", t, flags=re.I)
+    return t.strip() or title.strip()
+
+
+# "...coconut milk.Add the vegetables" -> two steps, when a site's method arrives as one block
+_GLUED = re.compile(r"(?<=[A-Za-z0-9)]{2}[.!?])(?=[A-Z])")
+
+
+def split_steps(steps: list[str]) -> list[str]:
+    out = []
+    for step in steps:
+        out += [p.strip() for p in _GLUED.split(step) if p.strip()]
+    return out
+
+
+def ingredient_lines(s, ingredients: list[str]) -> list[str]:
+    """The ingredient list with the site's group headings ('Sauce:') kept, when it has them."""
+    groups = _try(s.ingredient_groups, []) or []
+    if len(groups) < 2 or not any(g.purpose for g in groups) or sum(len(g.ingredients) for g in groups) != len(ingredients):
+        return ingredients
+    lines = []
+    for g in groups:
+        if g.purpose and g.purpose.strip():
+            lines.append(g.purpose.strip().rstrip(":") + ":")
+        lines += g.ingredients
+    return lines
 
 
 def from_structured(html: str, url: str) -> dict | None:
@@ -54,6 +94,8 @@ def from_structured(html: str, url: str) -> dict | None:
     if not ingredients:
         return None
     steps = _try(s.instructions_list, []) or [x for x in (_try(s.instructions, "") or "").split("\n") if x.strip()]
+    steps = split_steps(steps)
+    ingredients = ingredient_lines(s, ingredients)
     tags = []
     for f in (s.category, s.cuisine):
         v = _try(f)
@@ -63,7 +105,7 @@ def from_structured(html: str, url: str) -> dict | None:
     if isinstance(keywords, list):
         tags += [k.strip().lower() for k in keywords[:6] if k and len(k) < 25]
     return {
-        "title": _try(s.title, "Untitled recipe"),
+        "title": clean_title(_try(s.title, "Untitled recipe")),
         "description": ing.tidy_description(_try(s.description)),
         "image_url": _try(s.image),
         "servings": _int(_try(s.yields)),

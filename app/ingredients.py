@@ -306,6 +306,7 @@ def tidy_line(line: str) -> str:
             break
         t = u
     t = _pick_metric(t)
+    t = re.sub(r"\s*,\s*\((?=[^)]*\)\s*$)", " (", t)  # "mozzarella, (shredded)" -> "mozzarella (shredded)"
     t = re.sub(r"\s+,", ",", t)
     t = re.sub(r",\s*,+", ",", t)
     t = re.sub(r",(?=\S)", ", ", t)
