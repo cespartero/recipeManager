@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.11.4"
+VERSION = "1.11.5"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -1011,7 +1011,8 @@ def tidy():
     rows = [r for r in _shop_rows() if not r["checked"]]
     if not rows:
         return shopping()
-    out = ai.tidy_list([{"id": r["id"], "text": r["text"], "for": r["sources"]} for r in rows])
+    # just id, aisle and text: which meals an item is for doesn't change how to tidy it, and a shorter list is quicker
+    out = ai.tidy_list([{"id": r["id"], "category": r["category"], "text": r["text"]} for r in rows])
     by_id = {r["id"]: r for r in rows}
     seen, learned, changed = set(), [], 0
     with db.connect() as c:
