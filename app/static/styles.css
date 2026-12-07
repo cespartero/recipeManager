@@ -507,3 +507,9 @@ body.signed-out .helpbtn { margin-left: auto; }
 .tag.st-wont_do { background: var(--paper); color: var(--muted); }
 .gfeedback { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 12px; font-weight: 600; }
 .gfeedback span { flex: 1 1 200px; }
+
+/* sign-in page: link to the public recipe browser */
+.browselink { width: min(440px, 100%); display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 14px 16px; text-decoration: none; color: inherit; }
+.browselink > span { display: flex; flex-direction: column; flex: 1; }
+.browselink > .ic:first-child { color: var(--basil); }
+.browselink:hover b { color: var(--basil); }
