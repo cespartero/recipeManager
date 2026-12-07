@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 for _noisy in ("httpx", "httpcore"):  # one line per web request is too much for the container log
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-VERSION = "1.11.5"
+VERSION = "1.12.0"
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 DEFAULT_PREFS = {
@@ -97,6 +97,95 @@ def today() -> str:
 def status():
     return {"version": VERSION, "ai": ai.configured(), "model": ai.MODEL, "today": today(),
             "transcribe": video.TRANSCRIBE, "needs_setup": auth.needs_setup()}
+
+
+# ================================================================ public: recipe browser for people who aren't signed in
+# Every recipe in the shared library, with nothing about the families: no names, ratings, notes or plans.
+# A recipe imported from a website or video shows its ingredients and a link to the original for the method,
+# since the site owns its method, description and wording; a family's own recipe shows in full.
+
+NOINDEX = {"X-Robots-Tag": "noindex, nofollow"}
+
+
+def _site(url: str | None) -> str | None:
+    if not url:
+        return None
+    from urllib.parse import urlsplit
+    return urlsplit(url).netloc.lower().removeprefix("www.").removeprefix("m.") or None
+
+
+def _public_card(r: dict) -> dict:
+    return {"id": r["id"], "title": r["title"], "image_url": r["image_url"], "total_mins": r["total_mins"],
+            "servings": r["servings"], "tags": [t for t in (r["tags"] or []) if t != "ai"],
+            "site": _site(r["source_url"])}
+
+
+@app.get("/api/public/recipes")
+def public_recipes(response: Response):
+    response.headers.update(NOINDEX)
+    rows = db.all_rows("SELECT id, title, image_url, total_mins, servings, tags, source_url FROM recipes "
+                       "WHERE shared = 1 ORDER BY title COLLATE NOCASE")
+    return [_public_card(r) for r in rows]
+
+
+@app.get("/api/public/recipes/{rid}")
+def public_recipe(rid: int, response: Response):
+    response.headers.update(NOINDEX)
+    r = db.one("SELECT * FROM recipes WHERE id = ? AND shared = 1", (rid,))
+    if not r:
+        raise HTTPException(404, "That recipe isn't in the public library.")
+    out = _public_card(r) | {"prep_mins": r["prep_mins"], "cook_mins": r["cook_mins"],
+                             "ingredients": r["ingredients"] or []}
+    if r["source_url"]:
+        out |= {"source_url": r["source_url"], "is_video": video.is_video_url(r["source_url"])}
+    else:  # written by a family: theirs to show
+        out |= {"description": r["description"], "instructions": r["instructions"] or []}
+    return out
+
+
+@app.get("/robots.txt")
+def robots():
+    # share links stay fetchable so chat apps can show a preview; their noindex header keeps them out of search results
+    return Response("User-agent: *\nAllow: /r/\nDisallow: /\n", media_type="text/plain")
+
+
+def _browse_html(meta: str = "") -> HTMLResponse:
+    with open(os.path.join(STATIC, "browse.html")) as f:
+        html = f.read()
+    html = (html.replace('/static/browse.js"', f'/static/browse.js?v={VERSION}"')
+                .replace('/static/styles.css"', f'/static/styles.css?v={VERSION}"')
+                .replace("<!--meta-->", meta))
+    if "<title>" in meta:  # the recipe's own title replaces the default one
+        html = html.replace("<title>Recipes · Meal Planner</title>", "", 1)
+    return HTMLResponse(html, headers=NOINDEX)
+
+
+@app.get("/browse")
+def browse_page():
+    return _browse_html()
+
+
+@app.get("/r/{rid}")
+def shared_recipe_page(rid: int, request: Request):
+    """A recipe's share link. The preview tags let Messages, WhatsApp and email show its name and photo."""
+    import html as h
+    r = db.one("SELECT id, title, image_url, source_url, description, total_mins, servings FROM recipes WHERE id = ? AND shared = 1", (rid,))
+    if not r:
+        return _browse_html()
+    base = (auth.PUBLIC_URL or str(request.base_url)).rstrip("/")
+    m = r["total_mins"] or 0
+    took = (f"{m // 60}h {m % 60}m" if m % 60 else f"{m // 60}h") if m >= 60 else (f"{m} min" if m else "")
+    bits = [b for b in (took, f"serves {r['servings']}" if r["servings"] else "",
+                        f"from {_site(r['source_url'])}" if r["source_url"] else "") if b]
+    desc = " · ".join(bits) or "A recipe from Meal Planner"
+    tags = [("og:type", "article"), ("og:title", r["title"]), ("og:description", desc), ("og:url", f"{base}/r/{r['id']}"),
+            ("og:site_name", "Meal Planner")]
+    if r["image_url"] and r["image_url"].startswith("http"):
+        tags.append(("og:image", r["image_url"]))
+    meta = "".join(f'<meta property="{k}" content="{h.escape(str(v), quote=True)}">' for k, v in tags)
+    meta += f'<meta name="twitter:card" content="{"summary_large_image" if r["image_url"] else "summary"}">'
+    meta += f"<title>{h.escape(r['title'])} · Meal Planner</title>"
+    return _browse_html(meta)
 
 
 class LoginIn(BaseModel):

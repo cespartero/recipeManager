@@ -2,6 +2,12 @@
 
 The latest changes to Meal Planner, newest first.
 
+## 1.12.0: Public recipe browser and share links
+- **Browse recipes without an account** at /browse, linked from the sign-in page. It shows every recipe in the shared library, with search and tags. Family names, ratings and notes are never shown.
+- Recipes imported from a website or video show their ingredients and a link to the original for the method. Recipes a family wrote themselves show in full.
+- **Share** on any recipe sends a link anyone can open, with the recipe's name and photo in the preview. Family-only recipes can't be shared by link.
+- The public pages ask search engines not to list them.
+
 ## 1.11.5: Quicker Tidy up
 - **Tidy up** sends the AI a shorter list and asks for a straight answer without long thinking, so it should finish in a few seconds.
 

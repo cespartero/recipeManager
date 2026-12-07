@@ -1185,7 +1185,8 @@ async function renderRecipe(id) {
   view.innerHTML = `
     <div class="row" style="margin-bottom:10px"><a class="btn ghost small" href="#/recipes">${ic("left")} Recipes</a><div class="spacer"></div>
       ${r.can_edit ? `<a class="btn small" href="#/recipe/${r.id}/edit">${ic("edit")} Edit</a><button class="btn small danger" id="del">${ic("trash")} Delete</button>`
-        : `<button class="btn small" id="copyBtn" title="Only ${esc(r.added_by_family || "the family that added it")} can change this recipe">${ic("copy")} Save a copy to edit</button>`}</div>
+        : `<button class="btn small" id="copyBtn" title="Only ${esc(r.added_by_family || "the family that added it")} can change this recipe">${ic("copy")} Save a copy to edit</button>`}
+      <button class="btn small" id="shareLinkBtn" title="${r.shared ? "Send a link anyone can open" : "Family-only recipes can't be shared by link"}">${ic("share")} Share</button></div>
     <div class="recipe-hero ${r.image_url ? "" : "noimg"}">
       ${r.image_url ? `<div class="img" style="${picStyle(r)}"></div>` : ""}
       <div>
@@ -1255,6 +1256,7 @@ async function renderRecipe(id) {
     try { const res = await POST("/shopping/from-recipe", { recipe_id: r.id, servings: base ? servings : null, lines }); shopToast(res); updateBadge(res.items); } catch (x) { fail(x); }
   }));
   $("#toPlan").addEventListener("click", () => openPlanPicker(r, servings));
+  $("#shareLinkBtn").addEventListener("click", () => shareRecipeLink(r));
   $("#shareBtn")?.addEventListener("click", (e) => busy(e.currentTarget, async () => {
     try {
       await PATCH(`/recipes/${r.id}`, { shared: !r.shared });
@@ -1549,7 +1551,8 @@ function showLogin(message) {
       <button class="btn primary wide" type="submit">Sign in</button>
       <p class="small muted" style="margin-top:14px">New phone or lost your code? Ask the app admin to reset your authenticator.</p>
       <p class="small" style="margin:6px 0 0"><a href="#/help">How Meal Planner works</a></p>
-    </form></div>`;
+    </form>
+    <a class="card browselink" href="/browse">${ic("book")}<span><b>Browse our recipes</b><span class="small muted">No account needed. See what the families cook.</span></span>${ic("right")}</a></div>`;
   const form = $("#loginForm");
   (lastUsername() ? $("#code") : $("#username")).focus();
   bindCodeAutoSubmit(form);
@@ -2234,3 +2237,20 @@ async function boot() {
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && S.user && location.hash.startsWith("#/plan") && !drag) refreshPlan().catch(() => {}); });
 boot();
+
+
+// A link anyone can open, no account needed: /r/<id> shows the recipe the public way (no family details).
+async function shareRecipeLink(r) {
+  if (!r.shared) {
+    toast(r.can_edit && r.family_id === S.user.family_id
+      ? "Family-only recipes can't be shared by link. Share it with all families first, then try again."
+      : "This recipe is family only, so it can't be shared by link.");
+    return;
+  }
+  const url = `${location.origin}/r/${r.id}`;
+  if (navigator.share) {
+    try { await navigator.share({ title: r.title, url }); return; } catch (e) { if (e.name === "AbortError") return; }
+  }
+  try { await navigator.clipboard.writeText(url); toast("Link copied. Anyone with it can see this recipe."); }
+  catch { window.prompt("Copy this link:", url); }
+}
