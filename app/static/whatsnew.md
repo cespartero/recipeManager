@@ -2,6 +2,9 @@
 
 The latest changes to Meal Planner, newest first.
 
+## 1.11.5: Quicker Tidy up
+- **Tidy up** sends the AI a shorter list and asks for a straight answer without long thinking, so it should finish in a few seconds.
+
 ## 1.11.4: Shopping list and pasted recipes
 - **Tidy up** is quicker and merges the same thing listed twice, like two lots of parsley or "chicken thighs" and "chicken thigh fillets". It turns herbs in cups into bunches and tells you how many lines it changed.
 - Pantry staples also match their variants, so kosher salt, extra virgin olive oil and "flour" (plain) are left off the list too.

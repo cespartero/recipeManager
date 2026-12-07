@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import time
 
 import anthropic
 
@@ -13,14 +14,29 @@ log = logging.getLogger("mealplanner.ai")
 CACHE = {"type": "ephemeral"}
 
 
-def _create(label: str, cache: bool, **kw):
-    """One API call. With cache=True the request gets automatic prompt caching (a top-level cache_control)."""
+_NO_THINKING_OK = True  # cleared if the model won't accept turning thinking off
+
+
+def _create(label: str, cache: bool, quick: bool = False, **kw):
+    """One API call. With cache=True the request gets automatic prompt caching (a top-level cache_control).
+    quick=True turns extended thinking off: for small, mechanical jobs (tidying a list) thinking only adds wait."""
+    global _NO_THINKING_OK
     if cache and PROMPT_CACHE:
         kw["cache_control"] = CACHE
-    resp = client().messages.create(model=MODEL, **kw)
+    started = time.monotonic()
+    if quick and _NO_THINKING_OK:
+        try:
+            resp = client().messages.create(model=MODEL, thinking={"type": "disabled"}, **kw)
+        except anthropic.BadRequestError as e:
+            if "thinking" not in str(e).lower():
+                raise
+            _NO_THINKING_OK = False  # this model wants its default; don't ask again
+            resp = client().messages.create(model=MODEL, **kw)
+    else:
+        resp = client().messages.create(model=MODEL, **kw)
     u = resp.usage
-    log.info("%s: %s input=%s cache_write=%s cache_read=%s output=%s", label, MODEL, u.input_tokens,
-             u.cache_creation_input_tokens or 0, u.cache_read_input_tokens or 0, u.output_tokens)
+    log.info("%s: %s %.1fs input=%s cache_write=%s cache_read=%s output=%s", label, MODEL, time.monotonic() - started,
+             u.input_tokens, u.cache_creation_input_tokens or 0, u.cache_read_input_tokens or 0, u.output_tokens)
     return resp
 _client = None
 
@@ -46,7 +62,8 @@ def client() -> anthropic.Anthropic:
     return _client
 
 
-def _structured(system: str, content, tool_name: str, description: str, schema: dict, max_tokens: int, cache: bool = False) -> dict:
+def _structured(system: str, content, tool_name: str, description: str, schema: dict, max_tokens: int, cache: bool = False,
+                quick: bool = False) -> dict:
     """Ask Claude to answer by calling one tool, and return the tool's input.
 
     Newer models don't accept a forced tool_choice, so the tool is offered with tool_choice "auto" and the
@@ -57,7 +74,7 @@ def _structured(system: str, content, tool_name: str, description: str, schema: 
     messages = [{"role": "user", "content": content}]
     for attempt in range(2):
         try:
-            resp = _create(tool_name, cache, max_tokens=max_tokens, system=system, tools=[tool],
+            resp = _create(tool_name, cache, quick, max_tokens=max_tokens, system=system, tools=[tool],
                            tool_choice={"type": "auto"}, messages=messages)
         except anthropic.APIStatusError as e:
             raise AIError(f"Claude API error {e.status_code}: {getattr(e, 'message', str(e))}") from e
@@ -90,8 +107,9 @@ def _json_in(text: str):
         return None
 
 
-def call_tool(system: str, prompt, tool_name: str, description: str, schema: dict, max_tokens=8000, cache: bool = False) -> dict:
-    return _structured(system, prompt, tool_name, description, schema, max_tokens, cache)
+def call_tool(system: str, prompt, tool_name: str, description: str, schema: dict, max_tokens=8000, cache: bool = False,
+              quick: bool = False) -> dict:
+    return _structured(system, prompt, tool_name, description, schema, max_tokens, cache, quick)
 
 
 RECIPE_SCHEMA = {
@@ -279,8 +297,9 @@ def tidy_list(items: list[dict]) -> dict:
         "2. Amounts nobody buys: herbs in cups or tablespoons become bunches, part-packets become whole ones.\n"
         "3. Items in the wrong section.\n"
         "Only return what changes; an item that's fine is left out. Each id may appear in at most one change.\n\n"
-        + json.dumps(items),
-        "tidy_list", "Return the changes to make.", TIDY_SCHEMA, max_tokens=2500,
+        "The list, one item per line as id | section | item:\n"
+        + "\n".join(f"{i['id']} | {i['category']} | {i['text']}" for i in items),
+        "tidy_list", "Return the changes to make.", TIDY_SCHEMA, max_tokens=2000, quick=True,
     )
 
 
